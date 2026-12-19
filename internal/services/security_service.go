@@ -23,6 +23,9 @@ var (
 	ErrTOTPSetupExpired  = errors.New("setup session expired — restart 2FA setup")
 )
 
+// ErrTOTPMandatoryForStaff is returned when a staff member tries to disable TOTP.
+var ErrTOTPMandatoryForStaff = errors.New("two-factor authentication is mandatory for staff")
+
 type SecurityService struct {
 	pool   *pgxpool.Pool
 	rdb    *redis.Client
@@ -112,6 +115,17 @@ func (s *SecurityService) ConfirmTOTP(ctx context.Context, userID uuid.UUID, cod
 
 // DisableTOTP verifies a live TOTP code then deactivates 2FA.
 func (s *SecurityService) DisableTOTP(ctx context.Context, userID uuid.UUID, code string) error {
+	// Staff must keep TOTP: it is mandatory for the admin console (audit E2).
+	var isStaff bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM admin_staff WHERE user_id = $1 AND is_active)`, userID,
+	).Scan(&isStaff); err != nil {
+		return fmt.Errorf("check staff before disabling 2fa: %w", err)
+	}
+	if isStaff {
+		return ErrTOTPMandatoryForStaff
+	}
+
 	q := db.New(s.pool)
 	sec, err := q.GetUserSecurity(ctx, userID)
 	if err != nil || !sec.TOTPEnabled || sec.TOTPSecret == nil {

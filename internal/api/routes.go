@@ -174,6 +174,9 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 
 		// ── Public routes (no auth) ──────────────────────────────────────────
 		r.Route("/auth", func(r chi.Router) {
+			// Per-IP limits (anti PIN spraying / SMS bombing) on top of the
+			// per-identity lockout.
+			r.Use(middleware.AuthIPLimiter(svc.Redis, logger))
 			r.Post("/otp/send", authH.SendOTP)
 			r.Post("/otp/verify", authH.VerifyOTP)
 			r.Post("/register", authH.Register)
@@ -434,6 +437,9 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 			// ── Admin routes (JWT + staff permission check) ──────────────────
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.LoadStaffPermissions(pool))
+				// Every staff member (owner included) must have TOTP enabled
+				// before using the admin API (audit E2).
+				r.Use(middleware.RequireStaffTOTP(pool, cfg.Server.AdminTOTPRequired))
 
 				// Dashboard + audit
 				r.With(middleware.RequirePermission(services.PermAnalyticsView)).
