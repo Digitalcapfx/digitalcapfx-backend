@@ -3503,7 +3503,7 @@ const docTemplate = `{
         },
         "/auth/forgot-pin": {
             "post": {
-                "description": "Sends a 6-digit reset code to the registered email. Accepts email or phone. Always returns 200 to prevent account enumeration.",
+                "description": "Sends a 6-digit reset code to the registered email or phone. Returns 404 if the account does not exist.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3534,6 +3534,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }

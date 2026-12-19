@@ -44,3 +44,11 @@ type KYCProvider interface {
 	// Name returns the provider identifier ("metamap" or "sumsub").
 	Name() string
 }
+
+// DecisionPoller is implemented by providers whose decision can be PULLED from
+// their API. It lets the backend settle verifications without an inbound
+// webhook — essential in local development, where the provider cannot reach
+// localhost.
+type DecisionPoller interface {
+	PollDecision(ctx context.Context, externalID string) (*VerificationEvent, error)
+}

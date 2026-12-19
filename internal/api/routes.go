@@ -21,17 +21,27 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 	r := chi.NewRouter()
 
 	// Global middleware
-	r.Use(chimiddleware.RealIP)
+	// SECURITY: client IP from the trusted end of X-Forwarded-For only (chi's
+	// RealIP trusted the client-controlled left-most entry).
+	r.Use(middleware.ClientIP(cfg.Server.TrustedProxyHops))
 	r.Use(chimiddleware.RequestID)
 	r.Use(chimiddleware.Recoverer)
 	r.Use(middleware.Logger(logger))
-	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"*"},
-		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID"},
-		AllowCredentials: true,
-		MaxAge:           300,
-	}))
+	r.Use(middleware.SecurityHeaders)
+	// SECURITY: CORS only for explicitly listed origins (never "*" with
+	// credentials). The web app calls the API server-side through its Next.js
+	// proxy, so by default no cross-origin browser access is granted at all.
+	// NB: go-chi/cors treats an EMPTY list as "*", so the middleware is only
+	// mounted when origins are configured.
+	if len(cfg.Server.CORSAllowedOrigins) > 0 {
+		r.Use(cors.Handler(cors.Options{
+			AllowedOrigins:   cfg.Server.CORSAllowedOrigins,
+			AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-Request-ID"},
+			AllowCredentials: true,
+			MaxAge:           300,
+		}))
+	}
 
 	// Handlers
 	authH := handlers.NewAuthHandler(svc, cfg)
@@ -76,7 +86,44 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 	momoH := handlers.NewMomoHandler(svc)
 	adminMomoH := handlers.NewAdminMomoHandler(svc)
 
+	// SECURITY: these webhooks credit balances and fail closed (503) while
+	// their secret is unset. Surface it loudly at boot rather than silently
+	// dropping deposits.
+	for name, secret := range map[string]string{
+		"PAYMENTS_WEBHOOK_SECRET": cfg.PaymentsAPI.WebhookSecret,
+		"CAAS_WEBHOOK_SECRET":     cfg.CaaS.WebhookSecret,
+		"NOMBA_WEBHOOK_SECRET":    cfg.Nomba.WebhookSecret,
+		"NILOS_WEBHOOK_SECRET":    cfg.Nilos.WebhookSecret,
+		"HUB2_SECRET_KEY":         cfg.HUB2.SecretKey,
+	} {
+		if secret == "" {
+			logger.Error("webhook secret not set — the matching webhook will reject every delivery (503)",
+				zap.String("env", name))
+		}
+	}
+	if cfg.KYCProvider == "metamap" && cfg.MetaMap.WebhookSecret == "" {
+		logger.Error("webhook secret not set — the metamap webhook will reject every delivery (503)",
+			zap.String("env", "METAMAP_WEBHOOK_SECRET"))
+	}
+
 	kycRequired := middleware.KYCRequired(pool)
+
+	// Strong customer authentication with dynamic linking (BCEAO art. 85) on
+	// every operation that sends money out of an account or adds a beneficiary.
+	sca := func(operation string) func(http.Handler) http.Handler {
+		return requireSCA(svc.SCA, cfg.Server.SCAEnforced, logger, operation)
+	}
+	// Services crypto (portefeuilles on-chain, stablecoins, swaps) : hors du
+	// périmètre d'un établissement de paiement (BCEAO, Instruction n°001-01-2024).
+	// Désactivés côté serveur tant que CRYPTO_ENABLED n'est pas à true.
+	noCrypto := cryptoGate(cfg.Server.CryptoEnabled)
+	if !cfg.Server.CryptoEnabled {
+		logger.Info("crypto services disabled (CRYPTO_ENABLED=false): crypto routes answer 404 FEATURE_UNAVAILABLE")
+	}
+
+	if !cfg.Server.SCAEnforced {
+		logger.Error("SECURITY: SCA_ENFORCED=false — payments run WITHOUT strong customer authentication")
+	}
 
 	// Health
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -114,10 +161,13 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 	r.Post("/api/v1/webhooks/kyc", kycH.ProviderWebhook)
 	r.Post("/api/v1/webhooks/didit", kycH.ProviderWebhook)
 
-	// Swagger UI
-	r.Get("/swagger/*", httpSwagger.Handler(
-		httpSwagger.URL("/swagger/doc.json"),
-	))
+	// Swagger UI — SECURITY: off in production unless SWAGGER_ENABLED=true,
+	// so the full API map is not published.
+	if cfg.Server.SwaggerEnabled {
+		r.Get("/swagger/*", httpSwagger.Handler(
+			httpSwagger.URL("/swagger/doc.json"),
+		))
+	}
 
 	// API v1
 	r.Route("/api/v1", func(r chi.Router) {
@@ -148,6 +198,7 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 		// ─── Protected routes (JWT required) ──────────────────────────────────
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Auth(cfg.JWT.Secret))
+			r.Use(middleware.ActiveSession(pool))
 
 			// Auth — session & email management
 			r.Post("/auth/logout", authH.Logout)
@@ -167,9 +218,9 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 			r.Get("/security", securityH.GetStatus)
 			r.Post("/security/2fa/setup", securityH.Setup2FA)
 			r.Post("/security/2fa/confirm", securityH.Confirm2FA)
-			r.Delete("/security/2fa", securityH.Disable2FA)
-			r.Post("/security/pin/change", securityH.ChangePIN)
-			r.Post("/security/biometrics/enable", securityH.EnableBiometrics)
+			r.With(sca("security.2fa_disable")).Delete("/security/2fa", securityH.Disable2FA)
+			r.With(sca("security.pin_change")).Post("/security/pin/change", securityH.ChangePIN)
+			r.With(sca("security.biometrics_on")).Post("/security/biometrics/enable", securityH.EnableBiometrics)
 			r.Delete("/security/biometrics", securityH.DisableBiometrics)
 
 			// Support — FAQs and tickets
@@ -224,8 +275,8 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 
 			// Swap — token discovery and price quotes are available pre-KYC so
 			// users can browse and preview prices before verifying.
-			r.Get("/swap/tokens", swapH.GetTokens)
-			r.Get("/swap/quote", swapH.GetQuote)
+			r.With(noCrypto).Get("/swap/tokens", swapH.GetTokens)
+			r.With(noCrypto).Get("/swap/quote", swapH.GetQuote)
 
 			// Uploads (KYC documents, avatars, …) — available pre-KYC because
 			// users upload their documents in order to complete verification.
@@ -252,38 +303,39 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 				// NOTE: /wallets/deposit + /wallets/withdraw are HUB2 Mobile Money
 				// (tagged separately in swagger); the rest are the WaaS surface.
 				r.Route("/wallets", func(r chi.Router) {
-					r.Get("/", walletH.ListWallets)
-					r.Post("/", walletH.CreateWallet)
-					r.Get("/{walletId}/address", walletH.GetDepositAddress)
-					r.Get("/addresses", walletH.ListAddresses)          // balances (native + tokens)
-					r.Get("/transactions", walletH.GetWaasTransactions) // on-chain history
-					r.Post("/transfer", walletH.TransferCrypto)         // send on-chain
-					r.Post("/estimate-gas", walletH.EstimateGas)
-					r.Get("/seed", walletH.RevealSeed)              // sensitive
-					r.Post("/export-key", walletH.ExportPrivateKey) // sensitive
-					r.Post("/deposit", walletH.InitiateDeposit)     // HUB2 mobile money
-					r.Post("/withdraw", walletH.InitiateWithdrawal) // HUB2 mobile money
+					r.With(noCrypto).Get("/", walletH.ListWallets)
+					r.With(noCrypto).Post("/", walletH.CreateWallet)
+					r.With(noCrypto).Get("/{walletId}/address", walletH.GetDepositAddress)
+					r.With(noCrypto).Get("/addresses", walletH.ListAddresses)                                      // balances (native + tokens)
+					r.With(noCrypto).Get("/transactions", walletH.GetWaasTransactions)                             // on-chain history
+					r.With(noCrypto).With(sca("wallet.crypto_transfer")).Post("/transfer", walletH.TransferCrypto) // send on-chain (SCA)
+					r.With(noCrypto).Post("/estimate-gas", walletH.EstimateGas)
+					r.With(noCrypto).With(sca("keys.export_seed")).Post("/seed", walletH.RevealSeed)            // sensitive — PIN (+2FA) step-up
+					r.With(noCrypto).With(sca("keys.export_key")).Post("/export-key", walletH.ExportPrivateKey) // sensitive
+					r.Post("/deposit", walletH.InitiateDeposit)                                                 // HUB2 mobile money
+					r.With(sca("wallet.withdraw")).Post("/withdraw", walletH.InitiateWithdrawal)                // HUB2 mobile money (SCA)
 					// Legacy aliases → the unified Rach crypto swap handler.
 					// Kept for backward compatibility (existing mobile clients);
 					// /swap/* is the canonical, documented surface. Both accept the
 					// old base-unit `amount_in` and the new human `amount`/symbols.
-					r.Get("/swap/quote", swapH.GetQuote)
-					r.Post("/swap/execute", swapH.Execute)
-					r.Get("/swap/history", swapH.GetHistory)
+					r.With(noCrypto).Get("/swap/quote", swapH.GetQuote)
+					r.With(noCrypto).Post("/swap/execute", swapH.Execute)
+					r.With(noCrypto).Get("/swap/history", swapH.GetHistory)
 				})
 
 				// Rach unified swap (symbols, human amounts, best-price routing).
 				// Execution runs on the user's WaaS wallet; requires KYC.
-				r.Post("/swap/execute", swapH.Execute)
-				r.Get("/swap/history", swapH.GetHistory)
+				r.With(noCrypto).Post("/swap/execute", swapH.Execute)
+				r.With(noCrypto).Get("/swap/history", swapH.GetHistory)
 
 				// CaaS — Instant USD Account (ERC-4337 SCW)
 				r.Route("/crypto", func(r chi.Router) {
+					r.Use(noCrypto)
 					r.Get("/wallet", caasH.GetWallet)
 					r.Post("/fund", caasH.FundAccount)
 					r.Get("/balances", caasH.GetBalances)
-					r.Post("/send", caasH.Send)
-					r.Post("/withdraw", caasH.Withdraw)
+					r.With(sca("crypto.send")).Post("/send", caasH.Send)
+					r.With(sca("crypto.withdraw")).Post("/withdraw", caasH.Withdraw)
 					r.Get("/transactions", caasH.ListTransactions)
 					r.Get("/transactions/{id}", caasH.GetTransaction)
 					// Stablecoin swap (USDC ⇄ USDT) on the user's SCW via CaaS.
@@ -298,13 +350,13 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 					r.Get("/accounts", momoH.ListMomoAccounts)
 					r.Post("/deposits", momoH.SubmitDeposit)
 					r.Get("/deposits", momoH.ListMyDeposits)
-					r.Post("/withdrawals", momoH.RequestWithdrawal)
+					r.With(sca("momo.withdrawal")).Post("/withdrawals", momoH.RequestWithdrawal)
 					r.Get("/withdrawals", momoH.ListMyWithdrawals)
 				})
 
 				// Transfers (fiat internal)
 				r.Route("/transfers", func(r chi.Router) {
-					r.Post("/internal", transferH.InternalTransfer)
+					r.With(sca("transfer.internal")).Post("/internal", transferH.InternalTransfer)
 					r.Post("/hub2", transferH.Hub2Payment)
 					r.Post("/exchange", transferH.ExchangeCurrency)
 				})
@@ -320,7 +372,7 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 				r.Get("/dashboard", dashboardH.GetDashboard)
 				r.Get("/activity", activityH.GetFeed)
 				r.Get("/insights", insightsH.GetInsights)
-				r.Get("/crypto/contacts", dashboardH.GetRecentContacts)
+				r.With(noCrypto).Get("/crypto/contacts", dashboardH.GetRecentContacts)
 
 				// Currency rates (buy / sell / standard per currency) — read-only
 				// for customers: standard rate to display balances, buy/sell for
@@ -339,18 +391,18 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 				r.Get("/wallets/supported-assets", walletOverviewH.GetSupportedAssets)
 				r.Get("/wallets/fiat/{currency}", walletOverviewH.GetFiatWalletDetail)
 				r.Get("/wallets/fiat/{currency}/transactions", walletOverviewH.GetFiatTransactions)
-				r.Get("/wallets/crypto/{network}", walletOverviewH.GetCryptoWalletDetail)
-				r.Get("/wallets/crypto/{network}/transactions", walletOverviewH.GetCryptoTransactions)
-				r.Get("/wallets/stablecoin/{symbol}", walletOverviewH.GetStablecoinDetail)
-				r.Get("/wallets/stablecoin/{symbol}/transactions", walletOverviewH.GetStablecoinTransactions)
+				r.With(noCrypto).Get("/wallets/crypto/{network}", walletOverviewH.GetCryptoWalletDetail)
+				r.With(noCrypto).Get("/wallets/crypto/{network}/transactions", walletOverviewH.GetCryptoTransactions)
+				r.With(noCrypto).Get("/wallets/stablecoin/{symbol}", walletOverviewH.GetStablecoinDetail)
+				r.With(noCrypto).Get("/wallets/stablecoin/{symbol}/transactions", walletOverviewH.GetStablecoinTransactions)
 
 				// Fiat withdrawals (Nilos-backed accounts → bank or mobile money)
 				r.Post("/withdrawals/quote", withdrawalH.Quote)
-				r.Post("/withdrawals", withdrawalH.Initiate)
+				r.With(sca("withdrawal")).Post("/withdrawals", withdrawalH.Initiate)
 				r.Get("/withdrawals", withdrawalH.List)
 				r.Get("/withdrawals/{id}", withdrawalH.Get)
 				r.Get("/withdrawals/beneficiaries", withdrawalH.ListBeneficiaries)
-				r.Post("/withdrawals/beneficiaries", withdrawalH.SaveBeneficiary)
+				r.With(sca("beneficiary.save")).Post("/withdrawals/beneficiaries", withdrawalH.SaveBeneficiary)
 				r.Delete("/withdrawals/beneficiaries/{id}", withdrawalH.DeleteBeneficiary)
 
 				// Virtual Cards

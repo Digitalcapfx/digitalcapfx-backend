@@ -338,6 +338,9 @@ func (s *ManualMomoService) RequestWithdrawal(ctx context.Context, in RequestWit
 	if err != nil {
 		return nil, ErrAccountNotFound
 	}
+	if !accountIsActive(acc.Status) {
+		return nil, ErrAccountDisabled
+	}
 
 	amt, err := numericFromFloat(in.Amount)
 	if err != nil {
@@ -354,7 +357,7 @@ func (s *ManualMomoService) RequestWithdrawal(ctx context.Context, in RequestWit
 	// DebitAccount only succeeds when available_balance >= amount (else no row).
 	if _, err := qtx.DebitAccount(ctx, db.DebitAccountParams{ID: acc.ID, Balance: amt}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrMomoInsufficientFunds
+			return nil, debitRefusal(ctx, qtx, acc.ID, ErrMomoInsufficientFunds)
 		}
 		return nil, fmt.Errorf("hold funds: %w", err)
 	}

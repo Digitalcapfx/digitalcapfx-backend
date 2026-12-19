@@ -84,8 +84,7 @@ func Welcome(toEmail, firstName string) (subject, html string) {
 <p>Your DigitalFX account has been created successfully. You now have access to:</p>
 <ul style="color:#444;font-size:15px;line-height:2">
   <li><strong>Multi-currency accounts</strong> – XAF, XOF, USD, GBP, EUR</li>
-  <li><strong>Instant USD Account</strong> – USDC &amp; USDT stablecoins</li>
-  <li><strong>Crypto P2P transfers</strong> – send to any phone number</li>
+  <li><strong>Instant transfers</strong> – send money to any DigitalCap customer by phone number</li>
   <li><strong>Mobile Money on/off ramp</strong> – MTN, Orange, Wave</li>
 </ul>
 <p>Verify your email address to unlock all features:</p>
@@ -229,8 +228,7 @@ func KYCApproved(toEmail, firstName string) (subject, html string) {
 <ul style="color:#444;font-size:15px;line-height:2">
   <li>Send and receive money across borders</li>
   <li>Hold balances in XAF, XOF, USD, GBP and EUR</li>
-  <li>Access your Instant USD Account (USDC)</li>
-  <li>Trade crypto assets</li>
+  <li>Cash in and cash out with Mobile Money</li>
 </ul>
 <p>Welcome to the future of digital banking in Africa.</p>
 <hr class="divider"/>

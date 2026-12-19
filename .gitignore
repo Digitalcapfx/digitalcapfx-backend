@@ -4,8 +4,18 @@ bin/
 *.out
 
 # Environment
-.env
+.env*
+!.env.example
 *.local.env
+
+# Private keys, certificates, and provider credentials.
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*service_account*.json
+*credentials*.json
 
 # Go
 vendor/

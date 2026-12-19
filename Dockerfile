@@ -1,5 +1,5 @@
 # ── Build stage ─────────────────────────────────────────────────────────────
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 
@@ -10,11 +10,11 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+RUN CGO_ENABLED=0 GOOS=linux \
     go build -ldflags="-w -s" -o bin/server ./cmd/server
 
 # ── Final stage ──────────────────────────────────────────────────────────────
-FROM alpine:3.20
+FROM alpine:3.25
 
 RUN apk --no-cache add ca-certificates tzdata
 

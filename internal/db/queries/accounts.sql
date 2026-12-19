@@ -31,11 +31,13 @@ WHERE id = $1
 RETURNING *;
 
 -- name: DebitAccount :one
+-- SECURITY: a disabled ('inactive') or frozen account can never be debited —
+-- the status guard sits in the same atomic UPDATE as the balance guard.
 UPDATE accounts
 SET balance           = balance - $2,
     available_balance = available_balance - $2,
     updated_at        = NOW()
-WHERE id = $1 AND available_balance >= $2
+WHERE id = $1 AND available_balance >= $2 AND status = 'active'
 RETURNING *;
 
 -- name: FreezeAccount :exec

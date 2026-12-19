@@ -95,11 +95,37 @@ func mapDiditStatus(status string) (canonical, identity, reviewAnswer, comment s
 		return "", "in_progress", "", ""
 	case "Not Started", "Expired":
 		return "", "not_started", "", ""
-	case "Kyc Expired":
+	case "KYC Expired", "Kyc Expired": // docs spell it "KYC Expired"; older payloads "Kyc Expired"
 		// A previously verified identity has aged out of the retention policy.
 		// Revoking is the safe direction; the user re-verifies from scratch.
 		return "rejected", "rejected", "RED", "Your identity verification has expired. Please verify again."
 	default:
 		return "", "", "", ""
 	}
+}
+
+// PollDecision fetches the session's decision from the Didit API and
+// normalises it exactly like a webhook. The EventID is derived from the session
+// and status, so the same decision is applied only once however often we poll,
+// while a later status change (In Review -> Approved) is still applied.
+func (p *DiditProvider) PollDecision(ctx context.Context, sessionID string) (*VerificationEvent, error) {
+	d, err := p.client.GetSessionDecision(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("didit provider poll: %w", err)
+	}
+	if d.VendorData == "" {
+		return nil, fmt.Errorf("didit provider poll: session %s has no vendor_data", d.SessionID)
+	}
+	status, identityStatus, reviewAnswer, comment := mapDiditStatus(d.Status)
+	raw, _ := json.Marshal(d)
+	return &VerificationEvent{
+		EventID:           "poll:" + d.SessionID + ":" + d.Status,
+		ExternalID:        d.SessionID,
+		UserID:            d.VendorData,
+		Status:            status,
+		RawPayload:        raw,
+		IdentityStatus:    identityStatus,
+		ReviewAnswer:      reviewAnswer,
+		ModerationComment: comment,
+	}, nil
 }

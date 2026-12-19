@@ -51,6 +51,7 @@ const (
 )
 
 type NotificationService struct {
+	hideCrypto bool // CRYPTO_ENABLED=false: crypto notifications are not shown
 	pool       *pgxpool.Pool
 	fcm        *FCMService   // nil when push is not configured
 	email      *email.Client // nil when SMTP is not configured
@@ -292,6 +293,14 @@ func (s *NotificationService) List(ctx context.Context, userID uuid.UUID, page, 
 		page = 1
 	}
 
+	if s.hideCrypto {
+		items, total, unread, err := s.listVisible(ctx, userID, unreadOnly, limit, (page-1)*limit)
+		if err != nil {
+			return nil, err
+		}
+		return &NotificationListResult{Items: items, Unread: unread, Total: total, Page: page, Limit: limit}, nil
+	}
+
 	q := db.New(s.pool)
 
 	items, err := q.ListNotifications(ctx, db.ListNotificationsParams{
@@ -332,5 +341,8 @@ func (s *NotificationService) MarkAllRead(ctx context.Context, userID uuid.UUID)
 }
 
 func (s *NotificationService) UnreadCount(ctx context.Context, userID uuid.UUID) (int64, error) {
+	if s.hideCrypto {
+		return s.unreadVisible(ctx, userID)
+	}
 	return db.New(s.pool).GetUnreadNotificationCount(ctx, userID)
 }

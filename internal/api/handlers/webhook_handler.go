@@ -8,6 +8,7 @@ import (
 	"go.uber.org/zap"
 
 	hub2client "github.com/rachfinance/digitalfx/internal/clients/hub2"
+	"github.com/rachfinance/digitalfx/internal/pkg/redact"
 	"github.com/rachfinance/digitalfx/internal/pkg/response"
 	"github.com/rachfinance/digitalfx/internal/services"
 )
@@ -44,11 +45,19 @@ func (h *WebhookHandler) HUB2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// SECURITY: fail closed, like the other balance-affecting webhooks — never
+	// process a delivery while HUB2_SECRET_KEY is unset (503 so HUB2 retries
+	// once the secret is configured).
+	if h.hub2Secret == "" {
+		h.logger.Error("hub2 webhook rejected: HUB2_SECRET_KEY is not set")
+		response.WebhookSecretMissing(w, "hub2", "HUB2_SECRET_KEY")
+		return
+	}
+
 	// Verify the HUB2 HMAC-SHA256 signature.
 	sig := r.Header.Get("X-Hub2-Signature")
 	if !hub2client.VerifySignature(body, sig, h.hub2Secret) {
 		h.logger.Warn("hub2 webhook: invalid signature",
-			zap.String("sig_header", sig),
 			zap.String("remote_addr", r.RemoteAddr),
 		)
 		response.Forbidden(w, "invalid webhook signature")
@@ -65,7 +74,7 @@ func (h *WebhookHandler) HUB2(w http.ResponseWriter, r *http.Request) {
 		zap.String("reference", payload.Reference),
 		zap.String("status", payload.Status),
 		zap.String("type", payload.Type),
-		zap.String("phone", payload.Phone),
+		zap.String("phone", redact.Phone(payload.Phone)),
 		zap.Float64("amount", payload.Amount),
 		zap.String("currency", payload.Currency),
 	)
