@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -254,4 +255,48 @@ func shortenFloats(v any) any {
 	default:
 		return v
 	}
+}
+
+// SessionDecision is the subset of GET /v3/session/{id}/decision/ we act on.
+type SessionDecision struct {
+	SessionID  string `json:"session_id"`
+	Status     string `json:"status"`
+	VendorData string `json:"vendor_data"`
+}
+
+// GetSessionDecision fetches a session's current decision straight from the
+// API. It is the pull-side twin of the webhook, used where Didit cannot reach
+// us (a backend on localhost) and as a safety net for lost deliveries. It is
+// authenticated by our API key, so no webhook signature is involved.
+func (c *Client) GetSessionDecision(ctx context.Context, sessionID string) (*SessionDecision, error) {
+	if !c.Configured() {
+		return nil, fmt.Errorf("didit: DIDIT_API_KEY is not set, cannot fetch a decision")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, fmt.Errorf("didit: empty session id")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v3/session/"+url.PathEscape(sessionID)+"/decision/", nil)
+	if err != nil {
+		return nil, fmt.Errorf("didit: build decision request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-api-key", c.apiKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("didit: decision request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("didit: decision returned %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out SessionDecision
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("didit: decode decision: %w", err)
+	}
+	if out.SessionID == "" {
+		out.SessionID = sessionID
+	}
+	return &out, nil
 }

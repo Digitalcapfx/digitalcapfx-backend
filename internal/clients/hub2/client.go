@@ -16,6 +16,10 @@ import (
 // X-Hub2-Signature header for every webhook delivery.
 // Expected format: "sha256=<lowercase-hex>"
 func VerifySignature(payload []byte, signatureHeader, secret string) bool {
+	// SECURITY: an empty key would let anyone compute a "valid" HMAC.
+	if secret == "" {
+		return false
+	}
 	const prefix = "sha256="
 	if len(signatureHeader) <= len(prefix) || signatureHeader[:len(prefix)] != prefix {
 		return false

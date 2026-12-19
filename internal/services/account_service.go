@@ -16,6 +16,9 @@ var (
 	ErrAccountNotFound     = errors.New("account not found")
 	ErrWalletNotFound      = errors.New("wallet not found")
 	ErrInsufficientFunds   = errors.New("insufficient funds")
+	// ErrAccountDisabled is returned when an operation touches an account that
+	// staff disabled (status 'inactive') or froze: no money may leave or enter it.
+	ErrAccountDisabled = errors.New("account is disabled")
 	ErrUnsupportedCurrency = errors.New("unsupported currency")
 )
 
@@ -125,11 +128,36 @@ func (s *AccountService) ListTransactions(ctx context.Context, in ListTransactio
 	return &ListTransactionsResult{Transactions: txs, Total: total}, nil
 }
 
-func (s *AccountService) GetTransaction(ctx context.Context, id uuid.UUID) (*db.Transaction, error) {
+// GetTransaction returns a transaction only if it belongs to one of userID's
+// accounts. SECURITY (IDOR): a transaction owned by someone else is reported
+// exactly like a missing one, so ids cannot be probed.
+func (s *AccountService) GetTransaction(ctx context.Context, userID, id uuid.UUID) (*db.Transaction, error) {
 	q := db.New(s.pool)
 	tx, err := q.GetTransactionByID(ctx, id)
 	if err != nil {
 		return nil, ErrAccountNotFound
 	}
+	var owned bool
+	if err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM accounts WHERE id = $1 AND user_id = $2)`,
+		tx.AccountID, userID,
+	).Scan(&owned); err != nil || !owned {
+		return nil, ErrAccountNotFound
+	}
 	return &tx, nil
+}
+
+// accountIsActive reports whether money may move through an account. Only
+// 'active' qualifies: 'inactive' (disabled by staff), 'frozen' and 'closed' do not.
+func accountIsActive(status string) bool { return status == "active" }
+
+// debitRefusal explains why DebitAccount matched no row: the account was
+// disabled in the meantime (ErrAccountDisabled) or the funds are short
+// (insufficient, the caller's own error).
+func debitRefusal(ctx context.Context, q *db.Queries, accountID uuid.UUID, insufficient error) error {
+	acc, err := q.GetAccountByID(ctx, accountID)
+	if err == nil && !accountIsActive(acc.Status) {
+		return ErrAccountDisabled
+	}
+	return insufficient
 }

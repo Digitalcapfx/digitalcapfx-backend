@@ -100,6 +100,11 @@ func (s *TransferService) InternalTransfer(ctx context.Context, in InternalTrans
 	if err != nil {
 		return nil, ErrAccountNotFound
 	}
+	// SECURITY (LCB-FT): a disabled or frozen account can neither send nor
+	// receive. DebitAccount re-checks the sender's status atomically.
+	if !accountIsActive(senderAcc.Status) || !accountIsActive(receiverAcc.Status) {
+		return nil, ErrAccountDisabled
+	}
 
 	amt, err := numericFromFloat(in.Amount)
 	if err != nil {
@@ -129,7 +134,7 @@ func (s *TransferService) InternalTransfer(ctx context.Context, in InternalTrans
 	// available_balance >= amount, so pgx.ErrNoRows means insufficient funds.
 	if _, err := qtx.DebitAccount(ctx, db.DebitAccountParams{ID: senderAcc.ID, Balance: amt}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrInsufficientFunds
+			return nil, debitRefusal(ctx, qtx, senderAcc.ID, ErrInsufficientFunds)
 		}
 		return nil, fmt.Errorf("debit sender: %w", err)
 	}

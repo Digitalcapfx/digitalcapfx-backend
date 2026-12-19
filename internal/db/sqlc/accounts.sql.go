@@ -208,7 +208,7 @@ UPDATE accounts
 SET balance           = balance - $2,
     available_balance = available_balance - $2,
     updated_at        = NOW()
-WHERE id = $1 AND available_balance >= $2
+WHERE id = $1 AND available_balance >= $2 AND status = 'active'
 RETURNING id, user_id, currency, balance, available_balance, account_number, status, created_at, updated_at, nilos_account_id, nilos_customer_id, iban, bic, sort_code, account_number_uk, nomba_account_ref, nomba_account_holder_id, nomba_bank_name, nomba_bank_account_number, nomba_bank_account_name
 `
 

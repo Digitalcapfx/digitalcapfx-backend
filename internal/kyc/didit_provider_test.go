@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -151,7 +152,7 @@ func TestUnknownStatusNeverApproves(t *testing.T) {
 }
 
 func TestDeclinedAndExpiryRevoke(t *testing.T) {
-	for _, s := range []string{"Declined", "Kyc Expired"} {
+	for _, s := range []string{"Declined", "Kyc Expired", "KYC Expired"} {
 		canonical, identity, review, comment := mapDiditStatus(s)
 		if canonical != "rejected" || identity != "rejected" || review != "RED" {
 			t.Errorf("status %q = (%q,%q,%q), want rejected/rejected/RED", s, canonical, identity, review)
@@ -267,5 +268,26 @@ func TestInitiateRefusesEmptyUserID(t *testing.T) {
 
 	if _, err := p.Initiate(context.Background(), "", "", ""); err == nil {
 		t.Fatal("Initiate accepted an empty vendor_data")
+	}
+}
+
+func TestPollDecisionMapsStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v3/session/sess-1/decision/" || r.Header.Get("x-api-key") != "k" {
+			http.Error(w, "bad", 400)
+			return
+		}
+		_, _ = w.Write([]byte(`{"session_id":"sess-1","status":"Approved","vendor_data":"user-1"}`))
+	}))
+	defer srv.Close()
+
+	c := didit.New("", "k", "", "")
+	didit.SetBaseURLForTest(c, srv.URL)
+	ev, err := NewDiditProvider(c).PollDecision(context.Background(), "sess-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Status != "approved" || ev.UserID != "user-1" || ev.EventID != "poll:sess-1:Approved" {
+		t.Fatalf("unexpected event: %+v", ev)
 	}
 }

@@ -75,6 +75,9 @@ func (h *TransferHandler) InternalTransfer(w http.ResponseWriter, r *http.Reques
 			response.BadRequest(w, "ACCOUNT_NOT_FOUND", "sender or receiver has no account in that currency")
 		case errors.Is(err, services.ErrInsufficientFunds):
 			response.BadRequest(w, "INSUFFICIENT_FUNDS", "insufficient balance")
+		case errors.Is(err, services.ErrAccountDisabled):
+			response.JSON(w, http.StatusForbidden, response.Envelope{Success: false,
+				Error: &response.Error{Code: "ACCOUNT_DISABLED", Message: "this account is disabled: contact support"}})
 		default:
 			response.InternalError(w)
 		}

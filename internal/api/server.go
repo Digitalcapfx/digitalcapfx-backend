@@ -90,7 +90,10 @@ func NewServer(cfg *config.Config) (*Server, error) {
 	svc.Auth.EnsureOwners(context.Background(), cfg.OwnerPhones)
 
 	// Router
-	r := newRouter(cfg, svc, pool, logger)
+	r := withReadiness(newRouter(cfg, svc, pool, logger), readinessHandler(map[string]pinger{
+		"postgres": pool,
+		"redis":    pingFunc(func(ctx context.Context) error { return rdb.Ping(ctx).Err() }),
+	}))
 
 	return &Server{
 		cfg:    cfg,
@@ -109,6 +112,7 @@ func NewServer(cfg *config.Config) (*Server, error) {
 func (s *Server) Start(ctx context.Context) error {
 	// Start background workers
 	go s.svc.Market.Run(context.Background())
+	go s.svc.KYC.RunDecisionPoller(context.Background(), s.cfg.Didit.PollInterval)
 
 	errCh := make(chan error, 1)
 

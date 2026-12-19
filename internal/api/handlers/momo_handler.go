@@ -229,6 +229,9 @@ func momoBadRequest(w http.ResponseWriter, err error) {
 		response.BadRequest(w, "ACCOUNT_NOT_FOUND", "you don't have an account in that currency")
 	case services.ErrMomoInsufficientFunds:
 		response.BadRequest(w, "INSUFFICIENT_FUNDS", err.Error())
+	case services.ErrAccountDisabled:
+		response.JSON(w, http.StatusForbidden, response.Envelope{Success: false,
+			Error: &response.Error{Code: "ACCOUNT_DISABLED", Message: "this account is disabled: contact support"}})
 	case services.ErrMomoInvalidAmount, services.ErrMomoUnsupportedCurrency, services.ErrMomoInactive,
 		services.ErrMomoCreditTooHigh, services.ErrMomoChargeTooHigh:
 		response.BadRequest(w, "VALIDATION_ERROR", err.Error())
