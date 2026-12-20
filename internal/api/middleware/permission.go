@@ -141,3 +141,48 @@ func StaffIDFromContext(ctx context.Context) (uuid.UUID, bool) {
 	id, err := uuid.Parse(s.StaffID)
 	return id, err == nil
 }
+
+// staffTOTPExempt lists the admin routes a staff member may call before
+// enabling TOTP (accepting an invitation happens before enrolment).
+var staffTOTPExempt = map[string]bool{
+	"/api/v1/admin/staff/invite/accept": true,
+}
+
+// RequireStaffTOTP refuses the admin API to any staff member (owner included)
+// who has not enabled TOTP: a 4-digit PIN alone is not enough for back-office
+// access (audit finding E2). The answer is 403 TOTP_REQUIRED so the admin
+// console can send the user to the enrolment screen (/security/2fa/setup and
+// /security/2fa/confirm, which are outside the admin group). Must run after
+// LoadStaffPermissions. enabled=false turns the check off (ADMIN_TOTP_REQUIRED).
+func RequireStaffTOTP(pool *pgxpool.Pool, enabled bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if !enabled {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if staffTOTPExempt[r.URL.Path] {
+				next.ServeHTTP(w, r)
+				return
+			}
+			userID, ok := UserIDFromContext(r.Context())
+			if !ok {
+				response.Unauthorized(w, "unauthorized")
+				return
+			}
+			var totpOn bool
+			if err := pool.QueryRow(r.Context(),
+				`SELECT totp_enabled AND totp_secret IS NOT NULL FROM users WHERE id = $1`, userID,
+			).Scan(&totpOn); err != nil || !totpOn {
+				response.JSON(w, http.StatusForbidden, response.Envelope{
+					Success: false,
+					Error: &response.Error{
+						Code:    "TOTP_REQUIRED",
+						Message: "two-factor authentication (TOTP) must be enabled to use the admin console",
+					},
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

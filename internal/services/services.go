@@ -57,6 +57,7 @@ type Services struct {
 	Transfer       *TransferService     // instant, free internal-ledger p2p (XAF/XOF)
 	AdminAccounts  *AdminAccountService // admin banking/balance/status management
 	SCA            *SCAService          // strong customer authentication for payments (BCEAO art. 85)
+	Redis          *redis.Client        // shared rate-limit / lockout counters
 }
 
 func New(
@@ -122,6 +123,7 @@ func New(
 
 	return &Services{
 		SCA:            scaSvc,
+		Redis:          rdb,
 		Auth:           NewAuthService(pool, rdb, cfg, logger, emailClient, smsClient),
 		Account:        NewAccountService(pool, logger),
 		Wallet:         NewWalletService(pool, paymentsClient, hub2Client, logger),

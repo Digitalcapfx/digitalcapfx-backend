@@ -137,8 +137,16 @@ func (h *SecurityHandler) Disable2FA(w http.ResponseWriter, r *http.Request) {
 		response.BadRequest(w, "VALIDATION_ERROR", "code is required")
 		return
 	}
+	if middleware.RoleFromContext(r.Context()) == "owner" {
+		response.JSON(w, http.StatusForbidden, response.Envelope{Success: false, Error: &response.Error{
+			Code: "TOTP_MANDATORY", Message: "two-factor authentication is mandatory for staff"}})
+		return
+	}
 	err := h.svc.Security.DisableTOTP(r.Context(), userID, body.Code)
 	switch {
+	case errors.Is(err, services.ErrTOTPMandatoryForStaff):
+		response.JSON(w, http.StatusForbidden, response.Envelope{Success: false, Error: &response.Error{
+			Code: "TOTP_MANDATORY", Message: "two-factor authentication is mandatory for staff"}})
 	case errors.Is(err, services.ErrTOTPNotEnabled):
 		response.BadRequest(w, "NOT_ENABLED", "2FA is not enabled on this account")
 	case errors.Is(err, services.ErrTOTPInvalid):
