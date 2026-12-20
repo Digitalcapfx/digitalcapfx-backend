@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -59,7 +58,13 @@ func (s *AdminAccountService) getAccount(ctx context.Context, q *db.Queries, use
 // account for a customer. The account keeps being returned by the API; the
 // status flag is what the frontend uses to show or hide it.
 func (s *AdminAccountService) SetAccountStatus(ctx context.Context, set StaffPermissionSet, userID uuid.UUID, currency string, enabled bool, ip string) (*db.Account, error) {
-	q := db.New(s.pool)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin account status tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := db.New(tx)
+
 	acc, err := s.getAccount(ctx, q, userID, currency)
 	if err != nil {
 		return nil, ErrAccountNotFound
@@ -72,9 +77,14 @@ func (s *AdminAccountService) SetAccountStatus(ctx context.Context, set StaffPer
 	if err != nil {
 		return nil, fmt.Errorf("set account status: %w", err)
 	}
-	s.audit(ctx, set, "account.status", acc.ID.String(), ip, map[string]any{
-		"user_id": userID.String(), "currency": updated.Currency, "status": status,
-	})
+	if err := s.audit(ctx, q, set, "account.status", userID, acc.ID, ip, map[string]any{
+		"currency": updated.Currency, "status": status,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit account status: %w", err)
+	}
 	return &updated, nil
 }
 
@@ -93,7 +103,13 @@ type UpdateBankingInput struct {
 
 // UpdateBanking applies a partial update of a customer account's banking details.
 func (s *AdminAccountService) UpdateBanking(ctx context.Context, set StaffPermissionSet, userID uuid.UUID, currency string, in UpdateBankingInput, ip string) (*db.Account, error) {
-	q := db.New(s.pool)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin banking tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := db.New(tx)
+
 	acc, err := s.getAccount(ctx, q, userID, currency)
 	if err != nil {
 		return nil, ErrAccountNotFound
@@ -112,10 +128,14 @@ func (s *AdminAccountService) UpdateBanking(ctx context.Context, set StaffPermis
 	if err != nil {
 		return nil, fmt.Errorf("update banking: %w", err)
 	}
-	s.audit(ctx, set, "account.banking", acc.ID.String(), ip, map[string]any{
-		"user_id": userID.String(), "currency": updated.Currency,
-		"fields": bankingChangedFields(in),
-	})
+	if err := s.audit(ctx, q, set, "account.banking", userID, acc.ID, ip, map[string]any{
+		"currency": updated.Currency, "fields": bankingChangedFields(in),
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit banking: %w", err)
+	}
 	return &updated, nil
 }
 
@@ -148,10 +168,24 @@ func (s *AdminAccountService) SetOrAdjustBalance(ctx context.Context, set StaffP
 		return nil, ErrBalanceReasonRequired
 	}
 
-	q := db.New(s.pool)
-	acc, err := s.getAccount(ctx, q, userID, currency)
+	// The balance change, its ledger entry and its audit entry are written in
+	// one transaction: either all three exist or none does.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin balance tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := db.New(tx)
+
+	found, err := s.getAccount(ctx, q, userID, currency)
 	if err != nil {
 		return nil, ErrAccountNotFound
+	}
+	// Lock the row so a concurrent change cannot slip between reading the
+	// previous balance and writing the new one.
+	acc, err := q.GetAccountForUpdate(ctx, found.ID)
+	if err != nil {
+		return nil, fmt.Errorf("lock account: %w", err)
 	}
 	prev := pgNumericToFloat(acc.Balance)
 
@@ -201,14 +235,19 @@ func (s *AdminAccountService) SetOrAdjustBalance(ctx context.Context, set StaffP
 		}
 		if rerr := recordFiatTx(ctx, q, acc.ID, reference, txType,
 			fmt.Sprintf("%.2f", absDelta), updated.Currency, "0.00", desc, "completed", meta); rerr != nil {
-			s.logger.Warn("admin balance: record ledger tx failed", zap.String("account", acc.ID.String()), zap.Error(rerr))
+			return nil, fmt.Errorf("record ledger tx: %w", rerr)
 		}
 	}
 
-	s.audit(ctx, set, "account.balance", acc.ID.String(), ip, map[string]any{
-		"user_id": userID.String(), "currency": updated.Currency, "mode": mode,
+	if err := s.audit(ctx, q, set, "account.balance", userID, acc.ID, ip, map[string]any{
+		"currency": updated.Currency, "mode": mode, "reference": reference,
 		"previous_balance": prev, "new_balance": newBal, "delta": delta, "reason": in.Reason,
-	})
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit balance change: %w", err)
+	}
 
 	// Notify the customer (in-app + push). Not emailed by default to avoid alarm.
 	if delta != 0 {
@@ -239,28 +278,18 @@ func (s *AdminAccountService) SetOrAdjustBalance(ctx context.Context, set StaffP
 
 // ─── Audit helper ─────────────────────────────────────────────────────────────
 
-// audit writes an admin audit-log entry. The owner has no admin_staff row, so
-// staff_id is stored NULL while staff_name/staff_email still identify the actor.
-func (s *AdminAccountService) audit(ctx context.Context, set StaffPermissionSet, action, resourceID, ip string, details map[string]any) {
-	raw, _ := json.Marshal(details)
-	var staffID *uuid.UUID
-	if id, perr := uuid.Parse(set.StaffID); perr == nil && id != uuid.Nil {
-		staffID = &id
+// audit writes an admin audit-log entry inside the caller's transaction.
+// Entries use resource "accounts" with the customer's user ID as resource_id,
+// like the user and kyc entries, so one customer's history can be filtered on
+// resource_id. The currency account's own ID goes in details.account_id.
+func (s *AdminAccountService) audit(ctx context.Context, q *db.Queries, set StaffPermissionSet, action string, userID, accountID uuid.UUID, ip string, details map[string]any) error {
+	entry := make(map[string]any, len(details)+2)
+	for k, v := range details {
+		entry[k] = v
 	}
-	rid := resourceID
-	ipp := ip
-	if _, err := db.New(s.pool).CreateAdminAuditLog(ctx, db.CreateAdminAuditLogParams{
-		StaffID:    staffID,
-		StaffName:  set.StaffName,
-		StaffEmail: set.StaffEmail,
-		Action:     action,
-		Resource:   "accounts",
-		ResourceID: &rid,
-		Details:    raw,
-		IPAddress:  &ipp,
-	}); err != nil {
-		s.logger.Warn("admin account audit write failed", zap.String("action", action), zap.Error(err))
-	}
+	entry["user_id"] = userID.String()
+	entry["account_id"] = accountID.String()
+	return writeAdminAudit(ctx, q, AuditActor{Set: set, IP: ip}, action, "accounts", userID.String(), entry)
 }
 
 func bankingChangedFields(in UpdateBankingInput) []string {

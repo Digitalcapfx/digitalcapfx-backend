@@ -218,7 +218,7 @@ func (s *ManualMomoService) ListDepositsByStatus(ctx context.Context, status str
 // ConfirmDeposit credits the customer's ledger with creditedAmount (the amount
 // after the business's charge) and marks the claim confirmed — atomically and
 // idempotently (a second confirm finds no pending row and is a no-op error).
-func (s *ManualMomoService) ConfirmDeposit(ctx context.Context, depositID, staffID uuid.UUID, creditedAmount float64, adminNote string) (*db.ManualDeposit, error) {
+func (s *ManualMomoService) ConfirmDeposit(ctx context.Context, depositID, staffID uuid.UUID, creditedAmount float64, adminNote string, actor AuditActor) (*db.ManualDeposit, error) {
 	if creditedAmount <= 0 {
 		return nil, ErrMomoInvalidAmount
 	}
@@ -273,6 +273,12 @@ func (s *ManualMomoService) ConfirmDeposit(ctx context.Context, depositID, staff
 		map[string]any{"source": "manual_momo", "deposit_id": dep.ID.String(), "provider": dep.Provider}); err != nil {
 		return nil, fmt.Errorf("record deposit transaction: %w", err)
 	}
+	if err := auditMomo(ctx, qtx, actor, "momo.deposit_confirm", dep.UserID, map[string]any{
+		"deposit_id": dep.ID.String(), "currency": dep.Currency, "provider": dep.Provider,
+		"claimed": dep.ClaimedAmount, "credited": creditedAmount, "charge": charge,
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit confirm tx: %w", err)
 	}
@@ -287,8 +293,14 @@ func (s *ManualMomoService) ConfirmDeposit(ctx context.Context, depositID, staff
 	return &dep, nil
 }
 
-func (s *ManualMomoService) RejectDeposit(ctx context.Context, depositID, staffID uuid.UUID, adminNote string) (*db.ManualDeposit, error) {
-	q := db.New(s.pool)
+func (s *ManualMomoService) RejectDeposit(ctx context.Context, depositID, staffID uuid.UUID, adminNote string, actor AuditActor) (*db.ManualDeposit, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin reject deposit tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := db.New(tx)
+
 	note := strPtrOrNil(adminNote)
 	dep, err := q.RejectManualDeposit(ctx, db.RejectManualDepositParams{ID: depositID, AdminNote: note, ReviewedBy: staffPtr(staffID)})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -299,6 +311,15 @@ func (s *ManualMomoService) RejectDeposit(ctx context.Context, depositID, staffI
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reject manual deposit: %w", err)
+	}
+	if err := auditMomo(ctx, q, actor, "momo.deposit_reject", dep.UserID, map[string]any{
+		"deposit_id": dep.ID.String(), "currency": dep.Currency, "provider": dep.Provider,
+		"claimed": dep.ClaimedAmount, "note": adminNote,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit reject deposit tx: %w", err)
 	}
 	s.notif.Create(ctx, CreateNotificationInput{
 		UserID: dep.UserID,
@@ -409,11 +430,17 @@ func (s *ManualMomoService) ListWithdrawalsByStatus(ctx context.Context, status 
 // CompleteWithdrawal marks a cash-out done after the admin has paid the recipient
 // manually. The customer was already debited the full amount at request time;
 // the charge just splits how much reaches the recipient (payout = amount - charge).
-func (s *ManualMomoService) CompleteWithdrawal(ctx context.Context, withdrawalID, staffID uuid.UUID, charge float64, adminNote string) (*db.ManualWithdrawal, error) {
+func (s *ManualMomoService) CompleteWithdrawal(ctx context.Context, withdrawalID, staffID uuid.UUID, charge float64, adminNote string, actor AuditActor) (*db.ManualWithdrawal, error) {
 	if charge < 0 {
 		charge = 0
 	}
-	q := db.New(s.pool)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin complete withdrawal tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	q := db.New(tx)
+
 	existing, err := q.GetManualWithdrawal(ctx, withdrawalID)
 	if err != nil {
 		return nil, ErrManualNotFound
@@ -437,7 +464,16 @@ func (s *ManualMomoService) CompleteWithdrawal(ctx context.Context, withdrawalID
 		return nil, fmt.Errorf("complete manual withdrawal: %w", err)
 	}
 	if err := q.SetTransactionStatusByReference(ctx, db.SetTransactionStatusByReferenceParams{Reference: "MMW-" + w.ID.String(), Status: "completed"}); err != nil {
-		s.logger.Warn("manual momo: mark withdrawal transaction completed failed", zap.String("withdrawal_id", w.ID.String()), zap.Error(err))
+		return nil, fmt.Errorf("mark withdrawal transaction completed: %w", err)
+	}
+	if err := auditMomo(ctx, q, actor, "momo.withdrawal_complete", w.UserID, map[string]any{
+		"withdrawal_id": w.ID.String(), "currency": w.Currency, "provider": w.Provider,
+		"amount": w.Amount, "charge": charge, "payout": payout,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit complete withdrawal tx: %w", err)
 	}
 	s.notif.Create(ctx, CreateNotificationInput{
 		UserID: w.UserID,
@@ -450,7 +486,7 @@ func (s *ManualMomoService) CompleteWithdrawal(ctx context.Context, withdrawalID
 }
 
 // RejectWithdrawal cancels a pending cash-out and refunds the held amount.
-func (s *ManualMomoService) RejectWithdrawal(ctx context.Context, withdrawalID, staffID uuid.UUID, adminNote string) (*db.ManualWithdrawal, error) {
+func (s *ManualMomoService) RejectWithdrawal(ctx context.Context, withdrawalID, staffID uuid.UUID, adminNote string, actor AuditActor) (*db.ManualWithdrawal, error) {
 	q := db.New(s.pool)
 	existing, err := q.GetManualWithdrawal(ctx, withdrawalID)
 	if err != nil {
@@ -485,6 +521,12 @@ func (s *ManualMomoService) RejectWithdrawal(ctx context.Context, withdrawalID, 
 	// Mark the pending debit transaction reversed (funds returned).
 	if err := qtx.SetTransactionStatusByReference(ctx, db.SetTransactionStatusByReferenceParams{Reference: "MMW-" + w.ID.String(), Status: "reversed"}); err != nil {
 		return nil, fmt.Errorf("reverse withdrawal transaction: %w", err)
+	}
+	if err := auditMomo(ctx, qtx, actor, "momo.withdrawal_reject", w.UserID, map[string]any{
+		"withdrawal_id": w.ID.String(), "currency": w.Currency, "provider": w.Provider,
+		"amount": w.Amount, "refunded": true, "note": adminNote,
+	}); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit reject tx: %w", err)
@@ -529,6 +571,16 @@ func (s *ManualMomoService) alertAdmins(ctx context.Context, kind string, userID
 
 // staffPtr returns nil for the zero UUID so reviewed_by stores NULL (the owner has
 // no admin_staff row and would otherwise violate the FK).
+// auditMomo audits the review of a customer's deposit or cash-out inside the
+// review transaction. The entry is filed under the customer (resource "momo",
+// resource_id = user ID) so it shows in their history; the deposit or
+// withdrawal ID is in details. MoMo receiving-account entries
+// (momo.account_*) keep the receiving account's ID as resource_id.
+func auditMomo(ctx context.Context, q *db.Queries, actor AuditActor, action string, userID uuid.UUID, details map[string]any) error {
+	details["user_id"] = userID.String()
+	return writeAdminAudit(ctx, q, actor, action, "momo", userID.String(), details)
+}
+
 func staffPtr(id uuid.UUID) *uuid.UUID {
 	if id == uuid.Nil {
 		return nil
