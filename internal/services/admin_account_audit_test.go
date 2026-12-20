@@ -40,8 +40,10 @@ func newAdminAccountTestFixture(t *testing.T) (context.Context, *pgxpool.Pool, *
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
-		_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE resource = 'accounts' AND resource_id = $1`, userID.String())
+		_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE resource_id = $1`, userID.String())
 		_, _ = pool.Exec(ctx, `DELETE FROM notifications WHERE user_id = $1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM manual_deposits WHERE user_id = $1`, userID)
+		_, _ = pool.Exec(ctx, `DELETE FROM manual_withdrawals WHERE user_id = $1`, userID)
 		_, _ = pool.Exec(ctx, `DELETE FROM transactions WHERE account_id = $1`, accID)
 		_, _ = pool.Exec(ctx, `DELETE FROM accounts WHERE id = $1`, accID)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)

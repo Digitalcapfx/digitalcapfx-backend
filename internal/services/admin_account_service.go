@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -279,14 +278,10 @@ func (s *AdminAccountService) SetOrAdjustBalance(ctx context.Context, set StaffP
 
 // ─── Audit helper ─────────────────────────────────────────────────────────────
 
-// audit writes an admin audit-log entry inside the caller's transaction, so a
-// change is never committed without its audit entry. Entries use resource
-// "accounts" with the customer's user ID as resource_id, like the user and kyc
-// entries, so one customer's history can be filtered on resource_id. The
-// currency account's own ID goes in details.account_id.
-//
-// The owner has no admin_staff row, so staff_id is stored NULL while
-// staff_name/staff_email still identify the actor.
+// audit writes an admin audit-log entry inside the caller's transaction.
+// Entries use resource "accounts" with the customer's user ID as resource_id,
+// like the user and kyc entries, so one customer's history can be filtered on
+// resource_id. The currency account's own ID goes in details.account_id.
 func (s *AdminAccountService) audit(ctx context.Context, q *db.Queries, set StaffPermissionSet, action string, userID, accountID uuid.UUID, ip string, details map[string]any) error {
 	entry := make(map[string]any, len(details)+2)
 	for k, v := range details {
@@ -294,29 +289,7 @@ func (s *AdminAccountService) audit(ctx context.Context, q *db.Queries, set Staf
 	}
 	entry["user_id"] = userID.String()
 	entry["account_id"] = accountID.String()
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return fmt.Errorf("encode audit details: %w", err)
-	}
-	var staffID *uuid.UUID
-	if id, perr := uuid.Parse(set.StaffID); perr == nil && id != uuid.Nil {
-		staffID = &id
-	}
-	rid := userID.String()
-	ipp := ip
-	if _, err := q.CreateAdminAuditLog(ctx, db.CreateAdminAuditLogParams{
-		StaffID:    staffID,
-		StaffName:  set.StaffName,
-		StaffEmail: set.StaffEmail,
-		Action:     action,
-		Resource:   "accounts",
-		ResourceID: &rid,
-		Details:    raw,
-		IPAddress:  &ipp,
-	}); err != nil {
-		return fmt.Errorf("write audit log %s: %w", action, err)
-	}
-	return nil
+	return writeAdminAudit(ctx, q, AuditActor{Set: set, IP: ip}, action, "accounts", userID.String(), entry)
 }
 
 func bankingChangedFields(in UpdateBankingInput) []string {

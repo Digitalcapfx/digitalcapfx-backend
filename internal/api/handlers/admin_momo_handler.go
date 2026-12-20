@@ -227,12 +227,11 @@ func (h *AdminMomoHandler) ConfirmDeposit(w http.ResponseWriter, r *http.Request
 		return
 	}
 	staffID, _ := middleware.StaffIDFromContext(r.Context())
-	dep, err := h.svc.ManualMomo.ConfirmDeposit(r.Context(), id, staffID, body.CreditedAmount, body.Note)
+	dep, err := h.svc.ManualMomo.ConfirmDeposit(r.Context(), id, staffID, body.CreditedAmount, body.Note, services.AuditActor{Set: set, IP: r.RemoteAddr})
 	if err != nil {
 		momoBadRequest(w, err)
 		return
 	}
-	h.svc.Staff.LogAction(r.Context(), set, "momo.deposit_confirm", "momo", id.String(), map[string]any{"credited": body.CreditedAmount}, r.RemoteAddr)
 	response.OK(w, dep)
 }
 
@@ -260,12 +259,11 @@ func (h *AdminMomoHandler) RejectDeposit(w http.ResponseWriter, r *http.Request)
 	var body MomoReviewNoteRequest
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	staffID, _ := middleware.StaffIDFromContext(r.Context())
-	dep, err := h.svc.ManualMomo.RejectDeposit(r.Context(), id, staffID, body.Note)
+	dep, err := h.svc.ManualMomo.RejectDeposit(r.Context(), id, staffID, body.Note, services.AuditActor{Set: set, IP: r.RemoteAddr})
 	if err != nil {
 		momoBadRequest(w, err)
 		return
 	}
-	h.svc.Staff.LogAction(r.Context(), set, "momo.deposit_reject", "momo", id.String(), nil, r.RemoteAddr)
 	response.OK(w, dep)
 }
 
@@ -319,12 +317,11 @@ func (h *AdminMomoHandler) CompleteWithdrawal(w http.ResponseWriter, r *http.Req
 	var body CompleteMomoWithdrawalRequest
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	staffID, _ := middleware.StaffIDFromContext(r.Context())
-	wd, err := h.svc.ManualMomo.CompleteWithdrawal(r.Context(), id, staffID, body.Charge, body.Note)
+	wd, err := h.svc.ManualMomo.CompleteWithdrawal(r.Context(), id, staffID, body.Charge, body.Note, services.AuditActor{Set: set, IP: r.RemoteAddr})
 	if err != nil {
 		momoBadRequest(w, err)
 		return
 	}
-	h.svc.Staff.LogAction(r.Context(), set, "momo.withdrawal_complete", "momo", id.String(), map[string]any{"charge": body.Charge}, r.RemoteAddr)
 	response.OK(w, wd)
 }
 
@@ -352,12 +349,11 @@ func (h *AdminMomoHandler) RejectWithdrawal(w http.ResponseWriter, r *http.Reque
 	var body MomoReviewNoteRequest
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	staffID, _ := middleware.StaffIDFromContext(r.Context())
-	wd, err := h.svc.ManualMomo.RejectWithdrawal(r.Context(), id, staffID, body.Note)
+	wd, err := h.svc.ManualMomo.RejectWithdrawal(r.Context(), id, staffID, body.Note, services.AuditActor{Set: set, IP: r.RemoteAddr})
 	if err != nil {
 		momoBadRequest(w, err)
 		return
 	}
-	h.svc.Staff.LogAction(r.Context(), set, "momo.withdrawal_reject", "momo", id.String(), nil, r.RemoteAddr)
 	response.OK(w, wd)
 }
 
