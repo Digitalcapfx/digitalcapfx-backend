@@ -76,6 +76,8 @@ type AuthService struct {
 	logger      *zap.Logger
 	emailClient *email.Client
 	smsClient   *sms.Client
+	// sendMail replaces emailClient.Send when set (tests only).
+	sendMail func(to, subject, html string) error
 }
 
 func NewAuthService(pool *pgxpool.Pool, rdb *redis.Client, cfg *config.Config, logger *zap.Logger, emailClient *email.Client, smsClient *sms.Client) *AuthService {
@@ -187,10 +189,17 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*token.Pa
 	in.Phone = normalizePhone(in.Phone)
 
 	// SECURITY: only the owner of the number (who received the SMS code) may
-	// create an account for it.
-	verifiedPhone, err := token.ParsePhoneVerified(in.PhoneVerificationToken, s.cfg.JWT.Secret)
+	// create an account for it. With the e-mail fallback, the code went to an
+	// e-mail address: the account must use that address, which is then verified.
+	verifiedPhone, verifiedEmail, err := s.verifiedSignup(in.PhoneVerificationToken)
 	if err != nil || normalizePhone(verifiedPhone) != in.Phone {
 		return nil, ErrPhoneNotVerified
+	}
+	if verifiedEmail != "" {
+		if !strings.EqualFold(strings.TrimSpace(in.Email), verifiedEmail) {
+			return nil, ErrPhoneNotVerified
+		}
+		in.Email = verifiedEmail
 	}
 
 	if _, err := q.GetUserByPhoneAny(ctx, phoneCandidates(in.Phone)); err == nil {
@@ -284,18 +293,31 @@ func (s *AuthService) Register(ctx context.Context, in RegisterInput) (*token.Pa
 		return nil, err
 	}
 
+	signupChannel := "phone"
+	if verifiedEmail != "" {
+		// The code reached this address: it is verified, no second e-mail code.
+		signupChannel = "phone (code by e-mail, SMS undelivered)"
+		if err := q.UpdateUserEmailVerified(ctx, user.ID); err != nil {
+			s.logger.Error("mark e-mail verified after e-mail fallback signup", zap.Error(err))
+		}
+		s.logger.Info("account created with the e-mail fallback (phone not verified by SMS)",
+			zap.String("user_id", user.ID.String()), zap.String("phone", redact.Phone(user.PhoneNumber)))
+	}
+
 	if user.Email != nil {
 		go s.sendWelcomeEmail(*user.Email, user.FirstName)
-		go func() {
-			if err := s.sendEmailVerificationOTP(context.Background(), *user.Email, user.FirstName); err != nil {
-				s.logger.Error("send email verification otp on register", zap.Error(err))
-			}
-		}()
+		if verifiedEmail == "" {
+			go func() {
+				if err := s.sendEmailVerificationOTP(context.Background(), *user.Email, user.FirstName); err != nil {
+					s.logger.Error("send email verification otp on register", zap.Error(err))
+				}
+			}()
+		}
 	}
 
 	// Notify the ops inbox of every new customer, regardless of whether they
 	// supplied an email themselves.
-	go s.notifyAdminNewSignup(user.FirstName, user.LastName, user.PhoneNumber, user.Email, user.AccountType, "phone")
+	go s.notifyAdminNewSignup(user.FirstName, user.LastName, user.PhoneNumber, user.Email, user.AccountType, signupChannel)
 
 	return pair, nil
 }

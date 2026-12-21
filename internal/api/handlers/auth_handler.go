@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -64,6 +65,49 @@ func (h *AuthHandler) SendOTP(w http.ResponseWriter, r *http.Request) {
 	response.OKWithMessage(w, "OTP sent", nil)
 }
 
+// SendOTPByEmail godoc
+//
+//	@Summary      Send the sign-up code by e-mail (SMS fallback)
+//	@Description  When the SMS code does not arrive, sends the sign-up code for this phone to an e-mail address instead. Only after POST /auth/otp/send was called for the same phone. Then call POST /auth/otp/verify with phone + code + the SAME email; POST /auth/register must use that email, which is marked verified.
+//	@Tags         auth
+//	@Accept       json
+//	@Produce      json
+//	@Param        body  body      SendOTPByEmailRequest  true  "Phone number (E.164) + e-mail"
+//	@Success      200   {object}  MessageResponse
+//	@Failure      400   {object}  ErrorResponse  "VALIDATION_ERROR / INVALID_EMAIL / SMS_NOT_REQUESTED"
+//	@Failure      409   {object}  ErrorResponse  "EMAIL_IN_USE"
+//	@Failure      429   {object}  ErrorResponse
+//	@Failure      503   {object}  ErrorResponse  "EMAIL_UNAVAILABLE"
+//	@Router       /auth/otp/send-email [post]
+func (h *AuthHandler) SendOTPByEmail(w http.ResponseWriter, r *http.Request) {
+	var body SendOTPByEmailRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Phone == "" || body.Email == "" {
+		response.BadRequest(w, "VALIDATION_ERROR", "phone and email are required")
+		return
+	}
+	err := h.svc.Auth.SendOTPByEmail(r.Context(), body.Phone, body.Email)
+	switch {
+	case err == nil:
+		response.OKWithMessage(w, "OTP sent by email", nil)
+	case errors.Is(err, services.ErrTooManyAttempts):
+		response.TooManyRequests(w, "too many codes requested — please try again later")
+	case errors.Is(err, services.ErrInvalidEmail):
+		response.BadRequest(w, "INVALID_EMAIL", err.Error())
+	case errors.Is(err, services.ErrSMSNotRequested):
+		response.BadRequest(w, "SMS_NOT_REQUESTED", err.Error())
+	case errors.Is(err, services.ErrEmailInUse):
+		response.JSON(w, http.StatusConflict, response.Envelope{
+			Success: false, Error: &response.Error{Code: "EMAIL_IN_USE", Message: err.Error()},
+		})
+	case errors.Is(err, services.ErrEmailUnavailable):
+		response.JSON(w, http.StatusServiceUnavailable, response.Envelope{
+			Success: false, Error: &response.Error{Code: "EMAIL_UNAVAILABLE", Message: "e-mail delivery is temporarily unavailable — please try again later"},
+		})
+	default:
+		response.InternalError(w)
+	}
+}
+
 // VerifyOTP godoc
 //
 //	@Summary      Verify phone OTP
@@ -80,12 +124,20 @@ func (h *AuthHandler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Phone string `json:"phone"`
 		Code  string `json:"code"`
+		// Email is set when the code was received by e-mail (SMS fallback).
+		Email string `json:"email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		response.BadRequest(w, "VALIDATION_ERROR", "invalid request body")
 		return
 	}
-	verificationToken, err := h.svc.Auth.VerifyOTP(r.Context(), body.Phone, body.Code)
+	var verificationToken string
+	var err error
+	if strings.TrimSpace(body.Email) != "" {
+		verificationToken, err = h.svc.Auth.VerifyOTPByEmail(r.Context(), body.Phone, body.Email, body.Code)
+	} else {
+		verificationToken, err = h.svc.Auth.VerifyOTP(r.Context(), body.Phone, body.Code)
+	}
 	if err != nil {
 		if errors.Is(err, services.ErrTooManyAttempts) {
 			response.TooManyRequests(w, "too many attempts — please wait 15 minutes and try again")

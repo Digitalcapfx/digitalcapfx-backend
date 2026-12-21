@@ -23,6 +23,10 @@ const (
 	// SubjectPhoneVerified marks a short-lived proof that the holder entered the
 	// SMS code sent to a phone number. Required by POST /auth/register.
 	SubjectPhoneVerified = "phone_verified"
+	// SubjectPhoneEmailVerified marks a proof obtained through the e-mail
+	// fallback: the code for this phone was received at this e-mail address
+	// (SMS undeliverable). Register must use that same e-mail.
+	SubjectPhoneEmailVerified = "phone_email_verified"
 )
 
 // SignPhoneVerified issues a short-lived proof that `phone` was verified by
@@ -41,6 +45,35 @@ func ParsePhoneVerified(tokenStr, secret string) (string, error) {
 		return "", fmt.Errorf("phone verification token has no phone")
 	}
 	return claims.Phone, nil
+}
+
+// SignPhoneEmailVerified issues a short-lived proof that the code for `phone`
+// was received by e-mail at `email` (SMS fallback).
+func SignPhoneEmailVerified(phone, email, secret string, ttl time.Duration) (string, error) {
+	claims := Claims{
+		UserID: uuid.Nil.String(),
+		Phone:  phone,
+		Email:  email,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   SubjectPhoneEmailVerified,
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
+		},
+	}
+	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+}
+
+// ParsePhoneEmailVerified validates an e-mail fallback proof and returns the
+// phone and the e-mail address the code was sent to.
+func ParsePhoneEmailVerified(tokenStr, secret string) (phone, email string, err error) {
+	claims, err := ParseWithSubject(tokenStr, secret, SubjectPhoneEmailVerified)
+	if err != nil {
+		return "", "", err
+	}
+	if claims.Phone == "" || claims.Email == "" {
+		return "", "", fmt.Errorf("e-mail verification token has no phone or e-mail")
+	}
+	return claims.Phone, claims.Email, nil
 }
 
 // SignPending2FA issues a short-lived token carrying just the user id, accepted
@@ -62,6 +95,7 @@ func ParsePending2FA(tokenStr, secret string) (uuid.UUID, error) {
 type Claims struct {
 	UserID    string `json:"user_id"`
 	Phone     string `json:"phone"`
+	Email     string `json:"email,omitempty"` // e-mail fallback proofs only
 	SessionID string `json:"session_id,omitempty"`
 	Role      string `json:"role,omitempty"` // "user" | "admin"
 	jwt.RegisteredClaims
