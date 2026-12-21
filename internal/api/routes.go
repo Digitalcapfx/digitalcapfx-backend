@@ -180,6 +180,7 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 			// per-identity lockout.
 			r.Use(middleware.AuthIPLimiter(svc.Redis, logger))
 			r.Post("/otp/send", authH.SendOTP)
+			r.Post("/otp/send-email", authH.SendOTPByEmail) // SMS undelivered: same code by e-mail
 			r.Post("/otp/verify", authH.VerifyOTP)
 			r.Post("/register", authH.Register)
 			r.Post("/login", authH.Login)

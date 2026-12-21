@@ -29,6 +29,11 @@ type SendOTPRequest struct {
 	Phone string `json:"phone" example:"+237612345678"`
 }
 
+type SendOTPByEmailRequest struct {
+	Phone string `json:"phone" example:"+2348012345678"`
+	Email string `json:"email" example:"customer@example.com"`
+}
+
 type VerifyOTPRequest struct {
 	Phone string `json:"phone" example:"+237612345678"`
 	Code  string `json:"code" example:"123456"`

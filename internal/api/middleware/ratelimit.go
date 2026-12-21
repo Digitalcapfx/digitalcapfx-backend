@@ -50,9 +50,10 @@ var secretCheckRoutes = map[string]bool{
 
 // codeSendRoutes are the /auth routes that send an SMS or e-mail code.
 var codeSendRoutes = map[string]bool{
-	"/api/v1/auth/otp/send":     true,
-	"/api/v1/auth/forgot-pin":   true,
-	"/api/v1/auth/email/resend": true,
+	"/api/v1/auth/otp/send":       true,
+	"/api/v1/auth/otp/send-email": true,
+	"/api/v1/auth/forgot-pin":     true,
+	"/api/v1/auth/email/resend":   true,
 }
 
 type statusRecorder struct {

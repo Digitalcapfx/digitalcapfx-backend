@@ -112,6 +112,23 @@ func EmailVerificationOTP(toEmail, firstName, code string) (subject, html string
 	return
 }
 
+// PhoneCodeByEmail carries the sign-up code when the SMS could not be delivered
+// to the customer's phone (e-mail fallback).
+func PhoneCodeByEmail(toEmail, appName, phone, code string) (subject, html string) {
+	subject = fmt.Sprintf("Your %s verification code", appName)
+	content := fmt.Sprintf(`
+<h2>Your verification code</h2>
+<p>You asked to receive by e-mail the code to create your %s account for the phone number <strong>%s</strong>.</p>
+<div class="otp-box">
+  <div class="code">%s</div>
+  <p>Expires in <strong>10 minutes</strong> &middot; Do not share this code</p>
+</div>
+<p>If you did not request this code, you can safely ignore this e-mail.</p>
+`, appName, phone, code)
+	html = render(subject, toEmail, content)
+	return
+}
+
 // ─── Login Notification ───────────────────────────────────────────────────────
 
 type LoginNotificationData struct {
