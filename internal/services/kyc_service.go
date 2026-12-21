@@ -104,14 +104,46 @@ func (s *KYCService) UploadDocument(ctx context.Context, in UploadDocumentInput)
 		return nil, fmt.Errorf("create kyc document: %w", err)
 	}
 
-	if _, err := q.UpdateUserKYCStatus(ctx, db.UpdateUserKYCStatusParams{
-		ID:        in.UserID,
-		KycStatus: "submitted",
-	}); err != nil {
-		s.logger.Error("update kyc status", zap.Error(err))
+	// Queue the file for review only when it is actually reviewable: the intake
+	// form must have been accepted. A document alone (no intake, no identity
+	// check) used to flip the customer to "submitted", which showed an empty
+	// file as complete in the admin console. A decided or in-flight status is
+	// never overwritten by a later upload.
+	user, err := q.GetUserByID(ctx, in.UserID)
+	if err != nil {
+		s.logger.Error("load user after kyc document upload", zap.Error(err))
+		return &doc, nil
+	}
+	if shouldQueueAfterDocument(user.KycStatus, s.intakeSubmitted(ctx, q, in.UserID)) {
+		if _, err := q.UpdateUserKYCStatus(ctx, db.UpdateUserKYCStatusParams{
+			ID:        in.UserID,
+			KycStatus: "submitted",
+		}); err != nil {
+			s.logger.Error("update kyc status", zap.Error(err))
+		}
 	}
 
 	return &doc, nil
+}
+
+// shouldQueueAfterDocument decides whether a document upload moves the
+// customer to "submitted" (admin review queue): only from an undecided state
+// (pending / rejected) and only once the intake form has been accepted.
+func shouldQueueAfterDocument(kycStatus string, intakeSubmitted bool) bool {
+	if !intakeSubmitted {
+		return false
+	}
+	switch kycStatus {
+	case "", "pending", "rejected":
+		return true
+	}
+	return false
+}
+
+// intakeSubmitted reports whether the customer's intake form was accepted.
+func (s *KYCService) intakeSubmitted(ctx context.Context, q *db.Queries, userID uuid.UUID) bool {
+	intake, err := q.GetKYCIntake(ctx, userID)
+	return err == nil && intake.Status == IntakeStatusSubmitted
 }
 
 // ─── MetaMap ──────────────────────────────────────────────────────────────────
@@ -138,6 +170,8 @@ func (s *KYCService) InitiateKYC(ctx context.Context, userID uuid.UUID) (*kyc.Ve
 	// only then pop the Sumsub flow.
 	intake, ierr := q.GetKYCIntake(ctx, userID)
 	if ierr != nil || intake.Status != IntakeStatusSubmitted {
+		s.logger.Info("KYC start refused: intake form not submitted yet",
+			zap.String("user_id", userID.String()))
 		return nil, ErrKYCIntakeRequired
 	}
 
@@ -523,19 +557,29 @@ func (s *KYCService) SubmitIntake(ctx context.Context, userID uuid.UUID, in Subm
 		}
 	}
 	if len(missing) > 0 {
+		// Field NAMES only — never the values (personal data).
+		s.logger.Warn("KYC intake refused: missing required fields",
+			zap.String("user_id", userID.String()), zap.String("account_type", user.AccountType),
+			zap.Strings("missing_fields", missing))
 		return nil, fmt.Errorf("missing required KYC fields: %s", strings.Join(missing, ", "))
 	}
 	// BVN is optional, but must be 11 digits when supplied.
 	if bvn := values["bvn"]; bvn != "" && len(bvn) != 11 {
+		s.logger.Warn("KYC intake refused: BVN is not 11 digits",
+			zap.String("user_id", userID.String()), zap.Int("bvn_length", len(bvn)))
 		return nil, fmt.Errorf("BVN must be exactly 11 digits")
 	}
 	// Business-specific validation: importer flag is mandatory; EUR/GBP (NRE)
 	// businesses must list at least one counterparty.
 	if user.AccountType == "business" {
 		if in.IsImporter == nil {
+			s.logger.Warn("KYC intake refused: missing required fields",
+				zap.String("user_id", userID.String()), zap.Strings("missing_fields", []string{"is_importer"}))
 			return nil, fmt.Errorf("missing required KYC fields: is_importer")
 		}
 		if opts.NeedsNRE && len(in.Counterparties) == 0 {
+			s.logger.Warn("KYC intake refused: missing required fields",
+				zap.String("user_id", userID.String()), zap.Strings("missing_fields", []string{"top_3_counterparties"}))
 			return nil, fmt.Errorf("missing required KYC fields: top_3_counterparties")
 		}
 	}
