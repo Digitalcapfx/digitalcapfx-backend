@@ -94,3 +94,38 @@ func TestAuthIPLimiter_FailOpen(t *testing.T) {
 		t.Fatalf("got %d, want 200 (fail open)", got)
 	}
 }
+
+func TestGlobalIPLimiter(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	h := GlobalIPLimiter(rdb, zap.NewNop(), 5)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	get := func(path, ip string) int {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = ip
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	for i := 0; i < 5; i++ {
+		if got := get("/api/v1/profile", "203.0.113.20"); got != http.StatusOK {
+			t.Fatalf("request %d: got %d", i, got)
+		}
+	}
+	if got := get("/api/v1/profile", "203.0.113.20"); got != http.StatusTooManyRequests {
+		t.Fatalf("over the limit: got %d, want 429", got)
+	}
+	if got := get("/api/v1/profile", "203.0.113.21"); got != http.StatusOK {
+		t.Fatalf("other IP: got %d, want 200", got)
+	}
+	for _, p := range []string{"/webhooks/didit", "/health", "/health/ready"} {
+		if got := get(p, "203.0.113.20"); got != http.StatusOK {
+			t.Fatalf("%s must be exempt: got %d", p, got)
+		}
+	}
+	mr.FastForward(61 * 1e9)
+	if got := get("/api/v1/profile", "203.0.113.20"); got != http.StatusOK {
+		t.Fatalf("after the window: got %d, want 200", got)
+	}
+}
