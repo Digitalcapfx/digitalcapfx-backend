@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -138,4 +139,44 @@ func over(ctx context.Context, rdb *redis.Client, logger *zap.Logger, key string
 		rdb.Expire(ctx, key, window)
 	}
 	return n > int64(limit)
+}
+
+// ─── Global per-IP request limit ──────────────────────────────────────────────
+
+// globalLimitExempt reports whether a path is outside the global per-IP limit:
+// health probes (Google load balancer / Cloud Run) and provider webhooks
+// (Didit, Nilos, HUB2… — authenticated by signature, and their bursts must
+// never be dropped).
+func globalLimitExempt(path string) bool {
+	return path == "/health" || strings.HasPrefix(path, "/health/") || strings.HasPrefix(path, "/webhooks/")
+}
+
+// GlobalIPLimiter caps every client IP at perMinute requests per minute on the
+// whole API (429 RATE_LIMITED above it). It bounds request floods such as the
+// ~8,500 req/min seen on /api/v1/profile on 2026-12-21. perMinute <= 0 or rdb
+// nil disables it; Redis errors fail open.
+func GlobalIPLimiter(rdb *redis.Client, logger *zap.Logger, perMinute int) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if rdb == nil || perMinute <= 0 {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ip := r.RemoteAddr
+			if ip == "" || globalLimitExempt(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 300*time.Millisecond)
+			defer cancel()
+			if over(ctx, rdb, logger, "ipglobal:"+ip, perMinute, time.Minute) {
+				w.Header().Set("Retry-After", "60")
+				response.JSON(w, http.StatusTooManyRequests, response.Envelope{
+					Success: false,
+					Error:   &response.Error{Code: "RATE_LIMITED", Message: "too many requests — slow down"},
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }

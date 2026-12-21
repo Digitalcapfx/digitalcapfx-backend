@@ -28,6 +28,8 @@ func newRouter(cfg *config.Config, svc *services.Services, pool *pgxpool.Pool, l
 	r.Use(chimiddleware.Recoverer)
 	r.Use(middleware.Logger(logger))
 	r.Use(middleware.SecurityHeaders)
+	// Per-IP flood protection on the whole API (health probes and webhooks exempt).
+	r.Use(middleware.GlobalIPLimiter(svc.Redis, logger, cfg.Server.GlobalIPRatePerMinute))
 	// SECURITY: CORS only for explicitly listed origins (never "*" with
 	// credentials). The web app calls the API server-side through its Next.js
 	// proxy, so by default no cross-origin browser access is granted at all.

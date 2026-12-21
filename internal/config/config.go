@@ -98,6 +98,9 @@ type ServerConfig struct {
 	// AdminTOTPRequired forces every staff member to enable TOTP before using
 	// the admin API (ADMIN_TOTP_REQUIRED, default true).
 	AdminTOTPRequired bool
+	// GlobalIPRatePerMinute caps requests per client IP per minute on the whole
+	// API (GLOBAL_IP_RATE_PER_MIN, default 300; 0 disables).
+	GlobalIPRatePerMinute int
 }
 
 type DatabaseConfig struct {
@@ -255,6 +258,7 @@ func Load() (*Config, error) {
 	cfg.Server.SwaggerEnabled = getEnv("SWAGGER_ENABLED", fmt.Sprint(cfg.Server.Env != "production")) == "true"
 	cfg.Server.TrustedProxyHops = getEnvInt("TRUSTED_PROXY_HOPS", 2)
 	cfg.Server.AdminTOTPRequired = getEnv("ADMIN_TOTP_REQUIRED", "true") != "false"
+	cfg.Server.GlobalIPRatePerMinute = getEnvInt("GLOBAL_IP_RATE_PER_MIN", 300)
 	cfg.Server.MaintenanceMessage = getEnv("MAINTENANCE_MESSAGE", "The service is currently undergoing scheduled maintenance. Please check back later.")
 
 	cfg.Database.URL = require("DATABASE_URL")
