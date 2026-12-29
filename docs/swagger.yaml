@@ -110,25 +110,6 @@ definitions:
       updated_at:
         type: string
     type: object
-  db.KycDocument:
-    properties:
-      created_at:
-        type: string
-      doc_type:
-        type: string
-      doc_url:
-        type: string
-      id:
-        type: string
-      rejection_reason:
-        type: string
-      status:
-        type: string
-      updated_at:
-        type: string
-      user_id:
-        type: string
-    type: object
   db.ManualDeposit:
     properties:
       account_id:
@@ -864,6 +845,12 @@ definitions:
       network:
         example: POL
         type: string
+      pin:
+        example: "123456"
+        type: string
+      totp_code:
+        example: "123456"
+        type: string
     type: object
   handlers.FiatWithdrawalResponse:
     type: object
@@ -1191,6 +1178,18 @@ definitions:
       submitted_at:
         type: string
     type: object
+  handlers.KYCManualSubmitResponse:
+    properties:
+      message:
+        type: string
+      mode:
+        example: manual
+        type: string
+      status:
+        description: under_review | approved
+        example: under_review
+        type: string
+    type: object
   handlers.LimitsUsage:
     properties:
       daily_withdrawal_remaining_usd:
@@ -1514,6 +1513,12 @@ definitions:
       phone:
         example: "+237612345678"
         type: string
+      phone_verification_token:
+        description: |-
+          PhoneVerificationToken is the `verification_token` returned by
+          POST /auth/otp/verify for this same phone number (valid 60 minutes).
+        example: eyJhbGciOi...
+        type: string
       pin:
         example: "123456"
         type: string
@@ -1655,6 +1660,15 @@ definitions:
         example: USDC
         type: string
     type: object
+  handlers.SendOTPByEmailRequest:
+    properties:
+      email:
+        example: customer@example.com
+        type: string
+      phone:
+        example: "+2348012345678"
+        type: string
+    type: object
   handlers.SendOTPRequest:
     properties:
       phone:
@@ -1701,6 +1715,15 @@ definitions:
         type: string
       per_transaction_usd:
         type: number
+    type: object
+  handlers.StepUpRequest:
+    properties:
+      pin:
+        example: "123456"
+        type: string
+      totp_code:
+        example: "123456"
+        type: string
     type: object
   handlers.SubmitIntakeRequest:
     properties:
@@ -2137,6 +2160,18 @@ definitions:
         example: "123456"
         type: string
     type: object
+  handlers.VerifyOTPData:
+    properties:
+      expires_in:
+        description: seconds
+        example: 3600
+        type: integer
+      verification_token:
+        description: |-
+          VerificationToken proves the phone was verified; send it as
+          phone_verification_token to POST /auth/register.
+        type: string
+    type: object
   handlers.VerifyOTPRequest:
     properties:
       code:
@@ -2145,6 +2180,17 @@ definitions:
       phone:
         example: "+237612345678"
         type: string
+    type: object
+  handlers.VerifyOTPResponse:
+    properties:
+      data:
+        $ref: '#/definitions/handlers.VerifyOTPData'
+      message:
+        example: OTP verified
+        type: string
+      success:
+        example: true
+        type: boolean
     type: object
   handlers.VirtualCardData:
     properties:
@@ -2573,6 +2619,29 @@ definitions:
       per_transaction_usd:
         type: number
     type: object
+  services.AdminKYCDocument:
+    properties:
+      created_at:
+        type: string
+      doc_type:
+        type: string
+      doc_url:
+        type: string
+      id:
+        type: string
+      owned_by_user:
+        type: boolean
+      rejection_reason:
+        type: string
+      status:
+        type: string
+      updated_at:
+        type: string
+      user_id:
+        type: string
+      view_url:
+        type: string
+    type: object
   services.AdminKYCIntakeView:
     properties:
       address_line1:
@@ -2625,9 +2694,12 @@ definitions:
       business_profile:
         $ref: '#/definitions/db.BusinessProfile'
       documents:
+        description: 'view_url: fresh 15-min link'
         items:
-          $ref: '#/definitions/db.KycDocument'
+          $ref: '#/definitions/services.AdminKYCDocument'
         type: array
+      identity_status:
+        type: string
       intake:
         $ref: '#/definitions/services.AdminKYCIntakeView'
       intake_completed:
@@ -2639,6 +2711,9 @@ definitions:
       manual_override:
         type: boolean
       user_id:
+        type: string
+      verification_mode:
+        description: provider | manual
         type: string
     type: object
   services.AssetAllocation:
@@ -3002,6 +3077,9 @@ definitions:
         additionalProperties: true
         description: saved answers, prefills the form
         type: object
+      verification_mode:
+        description: provider | manual
+        type: string
     type: object
   services.JourneyIdentity:
     properties:
@@ -3039,6 +3117,9 @@ definitions:
         type: string
       stage:
         description: canonical (see computeKYCStage)
+        type: string
+      verification_mode:
+        description: provider | manual
         type: string
     type: object
   services.MonthSummary:
@@ -5570,8 +5651,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Sends a 6-digit reset code to the registered email or phone.
-        Returns 404 if the account does not exist.
+      description: Sends a 6-digit reset code to the registered email or phone. Always
+        returns the same 200 response whether or not the account exists (no account
+        enumeration). Max 5 codes per hour per account (429).
       parameters:
       - description: Email or phone
         in: body
@@ -5590,8 +5672,8 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
-        "404":
-          description: Not Found
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
       summary: Forgot PIN
@@ -5710,11 +5792,65 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
+        "422":
+          description: SMS_DESTINATION_UNSUPPORTED — this number/country cannot receive
+            SMS (data.reason, data.calling_code)
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
+        "503":
+          description: SMS_UNAVAILABLE — SMS provider temporarily unavailable
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
       summary: Send phone OTP
+      tags:
+      - auth
+  /auth/otp/send-email:
+    post:
+      consumes:
+      - application/json
+      description: When the SMS code does not arrive, sends the sign-up code for this
+        phone to an e-mail address instead. Only after POST /auth/otp/send was called
+        for the same phone. Then call POST /auth/otp/verify with phone + code + the
+        SAME email; POST /auth/register must use that email, which is marked verified.
+      parameters:
+      - description: Phone number (E.164) + e-mail
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/handlers.SendOTPByEmailRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/handlers.MessageResponse'
+        "400":
+          description: VALIDATION_ERROR / INVALID_EMAIL / SMS_NOT_REQUESTED
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "409":
+          description: EMAIL_IN_USE
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "503":
+          description: EMAIL_UNAVAILABLE
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+      summary: Send the sign-up code by e-mail (SMS fallback)
       tags:
       - auth
   /auth/otp/verify:
@@ -5734,11 +5870,16 @@ paths:
       - application/json
       responses:
         "200":
-          description: OK
+          description: data.verification_token must be sent as phone_verification_token
+            to POST /auth/register
           schema:
-            $ref: '#/definitions/handlers.MessageResponse'
+            $ref: '#/definitions/handlers.VerifyOTPResponse'
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
       summary: Verify phone OTP
@@ -5753,7 +5894,9 @@ paths:
         "business". Business accounts require company-level fields; director info
         and documents are submitted post-signup via /business/* endpoints. BVN is
         NOT collected at signup — it is an optional field in the KYC intake (GET /kyc/requirements
-        → POST /kyc/intake) and is what activates the Nigerian (NGN) account.
+        → POST /kyc/intake) and is what activates the Nigerian (NGN) account. REQUIRES
+        `phone_verification_token` (from POST /auth/otp/verify for the same phone,
+        valid 60 min); otherwise 400 PHONE_NOT_VERIFIED.
       parameters:
       - description: New user details
         in: body
@@ -5769,7 +5912,7 @@ paths:
           schema:
             $ref: '#/definitions/handlers.TokenPairResponse'
         "400":
-          description: Bad Request
+          description: VALIDATION_ERROR / PHONE_NOT_VERIFIED
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
         "409":
@@ -6594,6 +6737,8 @@ paths:
         For Didit the response `token` is the per-user hosted verification URL — open it in an iframe, a new tab, or the web SDK. The session is bound to this user via `vendor_data`, which is what lets the decision webhook be attributed back; there is no shared fallback link, so if a session cannot be minted this endpoint FAILS rather than returning something unusable. For Sumsub the `token` is a short-lived (~30 min) SDK access token and `flow` is the level name.
 
         The decision itself arrives asynchronously at `POST /webhooks/kyc` and is the only source of truth — never treat the client-side completion callback as proof of approval.
+
+        **Manual mode (`KYC_PROVIDER=manual`)**: no vendor session. This call SUBMITS the customer's file for staff review once every required document (incl. `id_document` and `selfie_with_id`) is uploaded; it returns `{mode:"manual", status:"under_review"}`, or 400 `KYC_DOCUMENTS_MISSING` with the list of missing documents. Staff then decide via POST /admin/kyc/{id}/approve or /reject; a rejection lets the customer fix and resubmit.
       produces:
       - application/json
       responses:
@@ -6601,6 +6746,14 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/handlers.KYCInitResponse'
+        "202":
+          description: manual mode
+          schema:
+            $ref: '#/definitions/handlers.KYCManualSubmitResponse'
+        "400":
+          description: KYC_INTAKE_REQUIRED / KYC_DOCUMENTS_MISSING
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
         "401":
           description: Unauthorized
           schema:
@@ -8282,7 +8435,8 @@ paths:
   /uploads/read-url:
     get:
       description: Returns a fresh time-limited URL to download a previously uploaded
-        object.
+        object. Only objects uploaded by the caller are accessible; any other object
+        returns 404.
       parameters:
       - description: Object path returned by POST /uploads
         in: query
@@ -8304,6 +8458,10 @@ paths:
             type: object
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "404":
+          description: Not Found
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
       security:
@@ -8671,10 +8829,11 @@ paths:
     post:
       consumes:
       - application/json
-      description: Exports the private key for one of the caller's derived WaaS addresses.
-        HIGHLY SENSITIVE — grants full control of that address. Index must match the
-        derivation index used when the address was created (default 0). Gate behind
-        step-up auth before surfacing in any UI.
+      description: 'Exports the private key for one of the caller''s derived WaaS
+        addresses. HIGHLY SENSITIVE — grants full control of that address. Index must
+        match the derivation index used when the address was created (default 0).
+        Requires step-up authentication: `pin`, plus `totp_code` when 2FA is enabled
+        (5 failures → 15-minute lockout).'
       parameters:
       - description: Network + derivation index
         in: body
@@ -8825,11 +8984,20 @@ paths:
       tags:
       - Wallets - Overview
   /wallets/seed:
-    get:
-      description: Returns the BIP-39 mnemonic for the caller's Rach WaaS HD wallet.
-        HIGHLY SENSITIVE — anyone with this phrase controls ALL of the user's crypto.
-        Intended for self-custody export; gate behind step-up auth (PIN/biometric/2FA)
-        before surfacing in any UI.
+    post:
+      consumes:
+      - application/json
+      description: 'Returns the BIP-39 mnemonic for the caller''s Rach WaaS HD wallet.
+        HIGHLY SENSITIVE — anyone with this phrase controls ALL of the user''s crypto.
+        Requires step-up authentication: the account PIN, plus the authenticator code
+        when 2FA is enabled (5 failures → 15-minute lockout).'
+      parameters:
+      - description: PIN (+ totp_code if 2FA is enabled)
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/handlers.StepUpRequest'
       produces:
       - application/json
       responses:
@@ -8839,6 +9007,14 @@ paths:
             $ref: '#/definitions/payments.GetSeedPhraseResponse'
         "401":
           description: Unauthorized
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "403":
+          description: STEP_UP_REQUIRED / STEP_UP_FAILED
+          schema:
+            $ref: '#/definitions/handlers.ErrorResponse'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/handlers.ErrorResponse'
         "500":
@@ -9191,8 +9367,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: Receives verification result events from MetaMap. Updates KYC status
-        to approved or rejected.
+      description: Receives verification result events from MetaMap. Header `X-Signature`
+        must be the hex HMAC-SHA256 of the raw body keyed with METAMAP_WEBHOOK_SECRET;
+        without a configured secret every delivery is refused (503 WEBHOOK_SECRET_MISSING).
       produces:
       - application/json
       responses:
