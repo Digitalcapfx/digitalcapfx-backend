@@ -3497,7 +3497,7 @@
         },
         "/auth/forgot-pin": {
             "post": {
-                "description": "Sends a 6-digit reset code to the registered email or phone. Returns 404 if the account does not exist.",
+                "description": "Sends a 6-digit reset code to the registered email or phone. Always returns the same 200 response whether or not the account exists (no account enumeration). Max 5 codes per hour per account (429).",
                 "consumes": [
                     "application/json"
                 ],
@@ -3532,8 +3532,8 @@
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
                     },
-                    "404": {
-                        "description": "Not Found",
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
@@ -3707,8 +3707,84 @@
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
                     },
+                    "422": {
+                        "description": "SMS_DESTINATION_UNSUPPORTED — this number/country cannot receive SMS (data.reason, data.calling_code)",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "SMS_UNAVAILABLE — SMS provider temporarily unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/auth/otp/send-email": {
+            "post": {
+                "description": "When the SMS code does not arrive, sends the sign-up code for this phone to an e-mail address instead. Only after POST /auth/otp/send was called for the same phone. Then call POST /auth/otp/verify with phone + code + the SAME email; POST /auth/register must use that email, which is marked verified.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "auth"
+                ],
+                "summary": "Send the sign-up code by e-mail (SMS fallback)",
+                "parameters": [
+                    {
+                        "description": "Phone number (E.164) + e-mail",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/handlers.SendOTPByEmailRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.MessageResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_ERROR / INVALID_EMAIL / SMS_NOT_REQUESTED",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "EMAIL_IN_USE",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "EMAIL_UNAVAILABLE",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
@@ -3742,13 +3818,19 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "data.verification_token must be sent as phone_verification_token to POST /auth/register",
                         "schema": {
-                            "$ref": "#/definitions/handlers.MessageResponse"
+                            "$ref": "#/definitions/handlers.VerifyOTPResponse"
                         }
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
@@ -3758,7 +3840,7 @@
         },
         "/auth/register": {
             "post": {
-                "description": "Creates a new user account (individual or business), provisions fiat accounts, and returns a JWT pair. Set account_type to \"individual\" or \"business\". Business accounts require company-level fields; director info and documents are submitted post-signup via /business/* endpoints. BVN is NOT collected at signup — it is an optional field in the KYC intake (GET /kyc/requirements → POST /kyc/intake) and is what activates the Nigerian (NGN) account.",
+                "description": "Creates a new user account (individual or business), provisions fiat accounts, and returns a JWT pair. Set account_type to \"individual\" or \"business\". Business accounts require company-level fields; director info and documents are submitted post-signup via /business/* endpoints. BVN is NOT collected at signup — it is an optional field in the KYC intake (GET /kyc/requirements → POST /kyc/intake) and is what activates the Nigerian (NGN) account. REQUIRES `phone_verification_token` (from POST /auth/otp/verify for the same phone, valid 60 min); otherwise 400 PHONE_NOT_VERIFIED.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3788,7 +3870,7 @@
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "VALIDATION_ERROR / PHONE_NOT_VERIFIED",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
@@ -4982,7 +5064,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Creates or resumes a KYC verification session for the authenticated user with the configured provider (`KYC_PROVIDER`, default `didit`). Requires the KYC intake to be submitted first (see POST /kyc/intake), otherwise returns 400.\n\nFor Didit the response `token` is the per-user hosted verification URL — open it in an iframe, a new tab, or the web SDK. The session is bound to this user via `vendor_data`, which is what lets the decision webhook be attributed back; there is no shared fallback link, so if a session cannot be minted this endpoint FAILS rather than returning something unusable. For Sumsub the `token` is a short-lived (~30 min) SDK access token and `flow` is the level name.\n\nThe decision itself arrives asynchronously at `POST /webhooks/kyc` and is the only source of truth — never treat the client-side completion callback as proof of approval.",
+                "description": "Creates or resumes a KYC verification session for the authenticated user with the configured provider (`KYC_PROVIDER`, default `didit`). Requires the KYC intake to be submitted first (see POST /kyc/intake), otherwise returns 400.\n\nFor Didit the response `token` is the per-user hosted verification URL — open it in an iframe, a new tab, or the web SDK. The session is bound to this user via `vendor_data`, which is what lets the decision webhook be attributed back; there is no shared fallback link, so if a session cannot be minted this endpoint FAILS rather than returning something unusable. For Sumsub the `token` is a short-lived (~30 min) SDK access token and `flow` is the level name.\n\nThe decision itself arrives asynchronously at `POST /webhooks/kyc` and is the only source of truth — never treat the client-side completion callback as proof of approval.\n\n**Manual mode (`KYC_PROVIDER=manual`)**: no vendor session. This call SUBMITS the customer's file for staff review once every required document (incl. `id_document` and `selfie_with_id`) is uploaded; it returns `{mode:\"manual\", status:\"under_review\"}`, or 400 `KYC_DOCUMENTS_MISSING` with the list of missing documents. Staff then decide via POST /admin/kyc/{id}/approve or /reject; a rejection lets the customer fix and resubmit.",
                 "produces": [
                     "application/json"
                 ],
@@ -4995,6 +5077,18 @@
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/handlers.KYCInitResponse"
+                        }
+                    },
+                    "202": {
+                        "description": "manual mode",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.KYCManualSubmitResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "KYC_INTAKE_REQUIRED / KYC_DOCUMENTS_MISSING",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
                         }
                     },
                     "401": {
@@ -7505,7 +7599,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns a fresh time-limited URL to download a previously uploaded object.",
+                "description": "Returns a fresh time-limited URL to download a previously uploaded object. Only objects uploaded by the caller are accessible; any other object returns 404.",
                 "produces": [
                     "application/json"
                 ],
@@ -7540,6 +7634,12 @@
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
@@ -8049,7 +8149,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Exports the private key for one of the caller's derived WaaS addresses. HIGHLY SENSITIVE — grants full control of that address. Index must match the derivation index used when the address was created (default 0). Gate behind step-up auth before surfacing in any UI.",
+                "description": "Exports the private key for one of the caller's derived WaaS addresses. HIGHLY SENSITIVE — grants full control of that address. Index must match the derivation index used when the address was created (default 0). Requires step-up authentication: `pin`, plus `totp_code` when 2FA is enabled (5 failures → 15-minute lockout).",
                 "consumes": [
                     "application/json"
                 ],
@@ -8269,13 +8369,16 @@
             }
         },
         "/wallets/seed": {
-            "get": {
+            "post": {
                 "security": [
                     {
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns the BIP-39 mnemonic for the caller's Rach WaaS HD wallet. HIGHLY SENSITIVE — anyone with this phrase controls ALL of the user's crypto. Intended for self-custody export; gate behind step-up auth (PIN/biometric/2FA) before surfacing in any UI.",
+                "description": "Returns the BIP-39 mnemonic for the caller's Rach WaaS HD wallet. HIGHLY SENSITIVE — anyone with this phrase controls ALL of the user's crypto. Requires step-up authentication: the account PIN, plus the authenticator code when 2FA is enabled (5 failures → 15-minute lockout).",
+                "consumes": [
+                    "application/json"
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -8283,6 +8386,17 @@
                     "WaaS - Crypto Wallets"
                 ],
                 "summary": "Reveal WaaS seed phrase (SENSITIVE)",
+                "parameters": [
+                    {
+                        "description": "PIN (+ totp_code if 2FA is enabled)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/handlers.StepUpRequest"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "description": "OK",
@@ -8292,6 +8406,18 @@
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "STEP_UP_REQUIRED / STEP_UP_FAILED",
+                        "schema": {
+                            "$ref": "#/definitions/handlers.ErrorResponse"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
                         "schema": {
                             "$ref": "#/definitions/handlers.ErrorResponse"
                         }
@@ -8832,7 +8958,7 @@
         },
         "/webhooks/metamap": {
             "post": {
-                "description": "Receives verification result events from MetaMap. Updates KYC status to approved or rejected.",
+                "description": "Receives verification result events from MetaMap. Header `X-Signature` must be the hex HMAC-SHA256 of the raw body keyed with METAMAP_WEBHOOK_SECRET; without a configured secret every delivery is refused (503 WEBHOOK_SECRET_MISSING).",
                 "consumes": [
                     "application/json"
                 ],
@@ -9461,35 +9587,6 @@
                     "type": "number"
                 },
                 "updated_at": {
-                    "type": "string"
-                }
-            }
-        },
-        "db.KycDocument": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string"
-                },
-                "doc_type": {
-                    "type": "string"
-                },
-                "doc_url": {
-                    "type": "string"
-                },
-                "id": {
-                    "type": "string"
-                },
-                "rejection_reason": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "string"
-                },
-                "updated_at": {
-                    "type": "string"
-                },
-                "user_id": {
                     "type": "string"
                 }
             }
@@ -10527,6 +10624,14 @@
                 "network": {
                     "type": "string",
                     "example": "POL"
+                },
+                "pin": {
+                    "type": "string",
+                    "example": "123456"
+                },
+                "totp_code": {
+                    "type": "string",
+                    "example": "123456"
                 }
             }
         },
@@ -10966,6 +11071,23 @@
                 },
                 "submitted_at": {
                     "type": "string"
+                }
+            }
+        },
+        "handlers.KYCManualSubmitResponse": {
+            "type": "object",
+            "properties": {
+                "message": {
+                    "type": "string"
+                },
+                "mode": {
+                    "type": "string",
+                    "example": "manual"
+                },
+                "status": {
+                    "description": "under_review | approved",
+                    "type": "string",
+                    "example": "under_review"
                 }
             }
         },
@@ -11419,6 +11541,11 @@
                     "type": "string",
                     "example": "+237612345678"
                 },
+                "phone_verification_token": {
+                    "description": "PhoneVerificationToken is the `verification_token` returned by\nPOST /auth/otp/verify for this same phone number (valid 60 minutes).",
+                    "type": "string",
+                    "example": "eyJhbGciOi..."
+                },
                 "pin": {
                     "type": "string",
                     "example": "123456"
@@ -11610,6 +11737,19 @@
                 }
             }
         },
+        "handlers.SendOTPByEmailRequest": {
+            "type": "object",
+            "properties": {
+                "email": {
+                    "type": "string",
+                    "example": "customer@example.com"
+                },
+                "phone": {
+                    "type": "string",
+                    "example": "+2348012345678"
+                }
+            }
+        },
         "handlers.SendOTPRequest": {
             "type": "object",
             "properties": {
@@ -11676,6 +11816,19 @@
                 },
                 "per_transaction_usd": {
                     "type": "number"
+                }
+            }
+        },
+        "handlers.StepUpRequest": {
+            "type": "object",
+            "properties": {
+                "pin": {
+                    "type": "string",
+                    "example": "123456"
+                },
+                "totp_code": {
+                    "type": "string",
+                    "example": "123456"
                 }
             }
         },
@@ -12286,6 +12439,20 @@
                 }
             }
         },
+        "handlers.VerifyOTPData": {
+            "type": "object",
+            "properties": {
+                "expires_in": {
+                    "description": "seconds",
+                    "type": "integer",
+                    "example": 3600
+                },
+                "verification_token": {
+                    "description": "VerificationToken proves the phone was verified; send it as\nphone_verification_token to POST /auth/register.",
+                    "type": "string"
+                }
+            }
+        },
         "handlers.VerifyOTPRequest": {
             "type": "object",
             "properties": {
@@ -12296,6 +12463,22 @@
                 "phone": {
                     "type": "string",
                     "example": "+237612345678"
+                }
+            }
+        },
+        "handlers.VerifyOTPResponse": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "$ref": "#/definitions/handlers.VerifyOTPData"
+                },
+                "message": {
+                    "type": "string",
+                    "example": "OTP verified"
+                },
+                "success": {
+                    "type": "boolean",
+                    "example": true
                 }
             }
         },
@@ -12933,6 +13116,41 @@
                 }
             }
         },
+        "services.AdminKYCDocument": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "doc_type": {
+                    "type": "string"
+                },
+                "doc_url": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "owned_by_user": {
+                    "type": "boolean"
+                },
+                "rejection_reason": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "user_id": {
+                    "type": "string"
+                },
+                "view_url": {
+                    "type": "string"
+                }
+            }
+        },
         "services.AdminKYCIntakeView": {
             "type": "object",
             "properties": {
@@ -13011,10 +13229,14 @@
                     "$ref": "#/definitions/db.BusinessProfile"
                 },
                 "documents": {
+                    "description": "view_url: fresh 15-min link",
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/db.KycDocument"
+                        "$ref": "#/definitions/services.AdminKYCDocument"
                     }
+                },
+                "identity_status": {
+                    "type": "string"
                 },
                 "intake": {
                     "$ref": "#/definitions/services.AdminKYCIntakeView"
@@ -13032,6 +13254,10 @@
                     "type": "boolean"
                 },
                 "user_id": {
+                    "type": "string"
+                },
+                "verification_mode": {
+                    "description": "provider | manual",
                     "type": "string"
                 }
             }
@@ -13569,6 +13795,10 @@
                     "description": "saved answers, prefills the form",
                     "type": "object",
                     "additionalProperties": true
+                },
+                "verification_mode": {
+                    "description": "provider | manual",
+                    "type": "string"
                 }
             }
         },
@@ -13623,6 +13853,10 @@
                 },
                 "stage": {
                     "description": "canonical (see computeKYCStage)",
+                    "type": "string"
+                },
+                "verification_mode": {
+                    "description": "provider | manual",
                     "type": "string"
                 }
             }
